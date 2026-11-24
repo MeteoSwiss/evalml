@@ -339,6 +339,9 @@ rule inference_execute:
         gres=lambda wc: f"gpu:{get_execute_resource(wc, 'gpu',1, lambda n, k: k)}",
         ntasks=lambda wc: get_resource(wc, "tasks", 1),
         gpus=lambda wc: get_execute_resource(wc, "gpu", 1, lambda n, k: k),
+        # profile slurm_extra (e.g. a postproc --exclude list) must not reach the GPU
+        # partitions: node names unknown there make the submission fail.
+        slurm_extra="",
     params:
         env_path=lambda wc, input: f"{Path(input.image).resolve()}",
         workdir=lambda wc: (

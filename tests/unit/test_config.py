@@ -3,7 +3,7 @@ import copy
 import pytest
 from pydantic import ValidationError
 
-from evalml.config import ConfigModel, SpectraConfig
+from evalml.config import ConfigModel, DefaultResources, SpectraConfig
 
 
 def test_example_config(example_config):
@@ -363,3 +363,36 @@ def test_ensemble_not_on_temporal_downscaler(example_config):
     downscaler["ensemble"] = {"members": 4}
     with pytest.raises(ValueError, match="Extra inputs are not permitted"):
         _ = ConfigModel.model_validate(example_config)
+
+
+_RESOURCES = dict(
+    slurm_partition="postproc", cpus_per_task=1, mem_mb_per_cpu=1800, runtime="1h"
+)
+
+
+def test_default_resources_without_slurm_extra():
+    assert DefaultResources(**_RESOURCES).parsable() == [
+        "slurm_partition=postproc",
+        "cpus_per_task=1",
+        "mem_mb_per_cpu=1800",
+        "runtime=1h",
+    ]
+
+
+def test_default_resources_slurm_extra_is_one_quoted_string():
+    extra = "--exclude=nid[002249-002251,002253-002254]"
+    args = DefaultResources(**_RESOURCES, slurm_extra=extra).parsable()
+    (arg,) = [a for a in args if a.startswith("slurm_extra=")]
+    # Snakemake evaluates resource values: the quoted value must give back the text.
+    assert eval(arg.split("=", 1)[1]) == extra
+
+
+def test_inference_execute_clears_slurm_extra():
+    """The postproc exclude list must not reach the GPU partition of inference."""
+    from pathlib import Path
+
+    smk = (
+        Path(__file__).resolve().parents[2] / "workflow/rules/inference.smk"
+    ).read_text()
+    rule = smk.split("rule inference_execute:", 1)[1].split("\nrule ", 1)[0]
+    assert 'slurm_extra=""' in rule

@@ -135,6 +135,9 @@ profile:
     cpus_per_task: 1
     mem_mb_per_cpu: 1800
     runtime: "1h"
+    # Optional extra sbatch options for these jobs (not the GPU inference jobs), e.g.
+    # to keep off the busiest postproc nodes on Linard:
+    # slurm_extra: "--exclude=nid[002249-002251,002253-002254]"
   jobs: 50
   batch_rules:
     # Group many small plotting jobs into fewer submissions.

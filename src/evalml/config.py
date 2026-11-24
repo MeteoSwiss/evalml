@@ -808,11 +808,22 @@ class DefaultResources(BaseModel):
     gpus: int | None = Field(
         None, ge=0, description="Default GPU count per job (0 for non-GPU jobs)."
     )
+    slurm_extra: str | None = Field(
+        None,
+        description=(
+            "Extra sbatch options for the jobs on the default partition, e.g. "
+            "'--exclude=nid[002249-002251,002253-002254]' to keep off the busiest "
+            "postproc nodes. Not applied to the GPU inference jobs, which run on "
+            "another partition."
+        ),
+    )
 
     def parsable(self) -> list[str]:
         """Convert the default resources to a string of key=value pairs."""
         return [
-            f"{key}={value}"
+            # Snakemake evaluates resource values: quote free text such as
+            # slurm_extra so it stays one string.
+            f"{key}={value!r}" if key == "slurm_extra" else f"{key}={value}"
             for key, value in self.model_dump().items()
             if value is not None
         ]
