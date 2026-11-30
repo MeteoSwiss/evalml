@@ -60,62 +60,11 @@ experiment:
   stratification:
     regions:
       - icon
-      - mittelland
-      - berge
-      - alpensuedseite
     root: /store_new/mch/msopr/ml/regions/Prognoseregionen_LV95_20220517
-  thresholds:
-    # cloud cover in %: octa boundaries 2.5 / 6.5 (31.25 / 81.25 %), clear (< 1 %) and overcast (> 99 %)
-    CLCT:
-      lt: [1, 31.25]
-      gt: [81.25, 99]
-    CLCL:
-      lt: [1, 31.25]
-      gt: [81.25, 99]
-    CLCM:
-      lt: [1, 31.25]
-      gt: [81.25, 99]
-    CLCH:
-      lt: [1, 31.25]
-      gt: [81.25, 99]
-    TOT_PREC1:
-      gt: [0.1, 1, 5, 10, 20]
-    TOT_PREC6:
-      gt: [0.1, 5, 20, 50]
-    SP_10M:
-      gt: [5.0, 10.0, 15.0, 20]
-    T_2M:
-      lt: [263.15, 268.15, 273.15]
-      gt: [298.15, 303.15, 308.15]
   dashboard:
     stratification:
       - season
-      - region
-  scorecards:
-    enabled: true
-    sections:
-      short_range:
-        baseline: ICON-CH1-CTRL
-        lead_times: "6/33/6"
-        stratification: region
-        variables:
-          - "T_2M:RMSE,R2,ETS"
-          - "TD_2M:RMSE,R2"
-          - "SP_10M:RMSE,R2,ETS"
-          - "PMSL:RMSE,R2"
-          - "TOT_PREC6:RMSE,R2,ETS"
-          - "CLCT:RMSE,R2,ETS"
-      medium_range:
-        baseline: ICON-CH2-CTRL
-        lead_times: "24/120/24"
-        stratification: region
-        variables:
-          - "T_2M:RMSE,R2,ETS"
-          - "TD_2M:RMSE,R2"
-          - "SP_10M:RMSE,R2,ETS"
-          - "PMSL:RMSE,R2"
-          - "TOT_PREC6:RMSE,R2,ETS"
-          - "CLCT:RMSE,R2,ETS"
+      - init_hour
   scoremaps:
     enabled: false
 
