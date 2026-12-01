@@ -3,12 +3,15 @@
 from datetime import datetime
 
 import earthkit.meteo.thermo as ekmt
+import eccodes
 import numpy as np
 import pytest
 import xarray as xr
 
 from data_input import (
+    LOCAL_GRIB_PARAMS,
     accumulate_from_hourly,
+    _load_forecast_data_from_grib,
     _disaggregate_accum,
     _disaggregated_and_derived_params,
     _ensure_accum_ic,
@@ -494,3 +497,86 @@ def test_analysis_zarr_skips_unavailable_params_and_masks_cin(tmp_path, caplog):
     assert np.isnan(truth["CIN_MU"]).all()
     assert truth.sizes["time"] == 2
     assert "HZEROCL" in caplog.text and "Cannot derive TOT_SNOW" in caplog.text
+
+
+def test_analysis_zarr_without_fis_loads_without_elevation(tmp_path):
+    """A truth dataset without FIS (e.g. lightning counts) loads; there is no elevation."""
+    root = tmp_path / "lightning.zarr"
+    _write_analysis_zarr(root, {"LC_4KM_1H": 2.0, "LC_16KM_1H": 7.0})
+
+    truth = load_truth_data(
+        root, datetime(2025, 11, 1), [1, 2], ["LC_4KM_1H", "LC_16KM_1H"]
+    )
+
+    assert set(truth.data_vars) == {"LC_4KM_1H", "LC_16KM_1H"}
+    assert "FIS" not in truth.data_vars and "FIS" not in truth.coords
+    assert truth.sizes["time"] == 2
+    np.testing.assert_allclose(truth["LC_16KM_1H"], 7.0)
+
+
+def _write_grib(path, fields: list[tuple[str, int, float]]) -> None:
+    """Write (param, step, value) fields on eccodes' small regular lat-lon sample grid.
+
+    A param in LOCAL_GRIB_PARAMS is written with its local codes as a 1-hour
+    accumulation ending at `step`; any other param is a plain shortName.
+    """
+    with open(path, "wb") as f:
+        for param, step, value in fields:
+            h = eccodes.codes_grib_new_from_samples("regular_ll_sfc_grib2")
+            eccodes.codes_set(h, "dataDate", 20240802)
+            eccodes.codes_set(h, "dataTime", 0)
+            if param in LOCAL_GRIB_PARAMS:
+                for key, code in LOCAL_GRIB_PARAMS[param].items():
+                    eccodes.codes_set(h, key, code)
+                eccodes.codes_set(h, "productDefinitionTemplateNumber", 8)
+                eccodes.codes_set(h, "typeOfStatisticalProcessing", 1)
+                eccodes.codes_set(h, "startStep", step - 1)
+                eccodes.codes_set(h, "endStep", step)
+            else:
+                eccodes.codes_set(h, "shortName", param)
+                eccodes.codes_set(h, "step", step)
+            n = eccodes.codes_get(h, "numberOfValues")
+            eccodes.codes_set_values(h, np.full(n, value))
+            eccodes.codes_write(h, f)
+            eccodes.codes_release(h)
+
+
+def test_local_grib_params_are_read_by_their_codes(tmp_path):
+    """Local-code params (read as "unknown" by eccodes) get their names, beside regular ones."""
+    path = tmp_path / "202408020000_001.grib"
+    _write_grib(
+        path,
+        [
+            (param, step, value + step)
+            for step in (1, 2)
+            for param, value in [("LC_4KM_1H", 1.0), ("LC_16KM_1H", 3.0), ("2t", 280.0)]
+        ],
+    )
+
+    ds = _load_forecast_data_from_grib(
+        [path], ["LC_4KM_1H", "LC_8KM_1H", "LC_16KM_1H", "T_2M"]
+    )
+
+    # LC_8KM_1H is not in the file: skipped, like any missing param
+    assert set(ds.data_vars) == {"LC_4KM_1H", "LC_16KM_1H", "T_2M"}
+    np.testing.assert_allclose(
+        ds["LC_4KM_1H"].isel(forecast_reference_time=0, step=0), 2.0
+    )
+    np.testing.assert_allclose(
+        ds["LC_16KM_1H"].isel(forecast_reference_time=0, step=1), 5.0
+    )
+    np.testing.assert_allclose(
+        ds["T_2M"].isel(forecast_reference_time=0, step=1), 282.0
+    )
+    assert list(ds["step"].values) == [np.timedelta64(1, "h"), np.timedelta64(2, "h")]
+
+
+def test_local_grib_params_only(tmp_path):
+    """A file holding only local-code params (the lightning output) loads on its own."""
+    path = tmp_path / "202408020000_001.grib"
+    _write_grib(path, [("LC_8KM_1H", 1, 4.0)])
+
+    ds = _load_forecast_data_from_grib([path], ["LC_8KM_1H"])
+
+    assert set(ds.data_vars) == {"LC_8KM_1H"}
+    np.testing.assert_allclose(ds["LC_8KM_1H"], 4.0)

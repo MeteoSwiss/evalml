@@ -1,0 +1,4 @@
+# ICON-CH1 template for the lightning decoder's strike counts (LC_*_1H). They have no GRIB
+# parameter of their own: sgm-temporal-downscaler-lightning.yaml sets local codes on them.
+- - {levtype: sfc, param: [LC_4KM_1H, LC_8KM_1H, LC_16KM_1H]}
+  - resources/icon-ch1-typeOfLevel=surface.grib

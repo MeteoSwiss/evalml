@@ -1,0 +1,165 @@
+# Lightning decoder (varda-temporal-downscaler-det-sgm, configs/training/5_lightning_decoder.yaml):
+# the cloud-cover temporal downscaler (stage C, frozen) plus a second, decoder-only output
+# dataset `lightning` with hourly THX strike counts within 4, 8 and 16 km (LC_*_1H).
+#
+# Same inputs as sgm-temporal-downscaler-global_trimedge_multi-clouds.yaml. The weather
+# output is not written: the weather decoder is stage C's, frozen, so its forecasts are
+# stage C's (verify those with the -clouds config). Only `lightning` is written, as GRIB.
+#
+# `lightning` has no input variables, so anemoi-inference gives it an empty input; and no
+# value at step 0 (lightning is never an input): run it with steps starting at 1.
+runner: temporal_downscaler
+
+input:
+  cutout:
+    - lam_0:
+        grib:
+          path: forecaster/20*
+          pre_processors:
+            # inputs read from GRIB carry the GRIB name (TOT_PREC), other sources may use the model name (tp)
+            - forward_transform_filter:
+                # does not have an effect if the temporal downscaler does not use tp as prognostic variable
+                rescale:
+                  scale: 0.001 # convert from kg m-2 to m
+                  offset: 0
+                  param: tp
+            - forward_transform_filter:
+                rescale:
+                  scale: 0.001 # convert from kg m-2 to m
+                  offset: 0
+                  param: TOT_PREC
+            # filters see the model name (tcc) with anemoi-inference <= 0.11.1 and the GRIB name (CLCT) from 0.11.2
+            - forward_transform_filter: # cloud cover percent -> fraction, as in training
+                rescale:
+                  scale: 0.01
+                  offset: 0
+                  param: tcc
+            - forward_transform_filter: # cloud cover percent -> fraction, as in training
+                rescale:
+                  scale: 0.01
+                  offset: 0
+                  param: CLCT
+            - forward_transform_filter: # cloud cover percent -> fraction, as in training
+                rescale:
+                  scale: 0.01
+                  offset: 0
+                  param: lcc
+            - forward_transform_filter: # cloud cover percent -> fraction, as in training
+                rescale:
+                  scale: 0.01
+                  offset: 0
+                  param: CLCL
+            - forward_transform_filter: # cloud cover percent -> fraction, as in training
+                rescale:
+                  scale: 0.01
+                  offset: 0
+                  param: mcc
+            - forward_transform_filter: # cloud cover percent -> fraction, as in training
+                rescale:
+                  scale: 0.01
+                  offset: 0
+                  param: CLCM
+            - forward_transform_filter: # cloud cover percent -> fraction, as in training
+                rescale:
+                  scale: 0.01
+                  offset: 0
+                  param: hcc
+            - forward_transform_filter: # cloud cover percent -> fraction, as in training
+                rescale:
+                  scale: 0.01
+                  offset: 0
+                  param: CLCH
+          namer: &namer
+            rules:
+              - - shortName: T
+                - t_{level}
+              - - shortName: U
+                - u_{level}
+              - - shortName: V
+                - v_{level}
+              - - shortName: W
+                - w_{level}
+              - - shortName: QV
+                - q_{level}
+              - - shortName: FI
+                - z_{level}
+              - - shortName: PMSL
+                - msl
+              - - shortName: FIS
+                - z
+              - - shortName: PS
+                - sp
+              - - shortName: T_2M
+                - 2t
+              - - shortName: TD_2M
+                - 2d
+              - - shortName: SKT
+                - skt
+              - - shortName: CLCT
+                - tcc
+              - - shortName: CLCL
+                - lcc
+              - - shortName: CLCM
+                - mcc
+              - - shortName: CLCH
+                - hcc
+              - - shortName: U_10M
+                - 10u
+              - - shortName: V_10M
+                - 10v
+              - - shortName: FR_LAND
+                - lsm
+              - - shortName: TOT_PREC
+                - tp
+    - global:
+        grib:
+          path: forecaster/ifs*
+          namer: *namer
+
+constant_forcings:
+  test:
+    use_original_paths: true
+
+patch_metadata: resources/sgm-temporal-downscaler-ich1-oper-clouds-patch.yaml
+
+# None needed: the weather is not written, and lightning needs none before its output's own.
+# (A plain list applies to every dataset; this anemoi-inference does not key it by dataset.)
+post_processors: []
+
+# Keyed by dataset: every dataset of the checkpoint must be listed.
+output:
+  data:
+    none: {}
+  lightning:
+    grib:
+      path: grib/{dateTime}_{step:03}.grib
+      encoding:
+        typeOfGeneratingProcess: 2
+      # The check reads every key back and expects shortName LPI_CON, but the local number
+      # makes eccodes read the field as "unknown" (see `modifiers` below).
+      check_encoding: false
+      templates:
+        samples: resources/templates_index_icon_lightning.yaml
+      post_processors:
+        # No clipping needed: the checkpoint's own postprocessor clips negative counts
+        # (5_lightning_decoder.yaml, data.datasets.lightning.processors).
+        # The model predicts on the THX network box only (training crops the ICON-CH1
+        # grid to it); put the values back on the full grid, NaN outside, so the GRIB
+        # matches the ICON-CH1 template and the truth dataset.
+        - assign_mask:
+            mask: cropping_mask
+      modifiers:
+        # LC_*_1H have no GRIB parameter: start from a real lightning parameter (LPI_CON,
+        # 0/17/5, needed because eccodes only accepts known names) and override its number
+        # with a local one (GRIB2 192-254, unused in the COSMO definitions). evalml reads
+        # them back by these codes: keep in sync with LOCAL_GRIB_PARAMS in src/data_input.
+        - patches:
+          - variable:
+              "^LC_4KM_1H$": {"shortName": "LPI_CON", "parameterNumber": 200}
+              "^LC_8KM_1H$": {"shortName": "LPI_CON", "parameterNumber": 201}
+              "^LC_16KM_1H$": {"shortName": "LPI_CON", "parameterNumber": 202}
+
+# silenced due to bug in anemoi-inference for multi-step temporal downscalers, can be removed when fixed
+verbosity: 0
+allow_nans: true
+output_frequency: "1h"

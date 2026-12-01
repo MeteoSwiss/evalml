@@ -84,6 +84,17 @@ ZERO_KELVIN = -273.15  # °C
 # Extend this frozenset to enable new accumulatable variables.
 _ACCUMULATABLE_PARAMS: frozenset[str] = frozenset({"TOT_PREC", "TOT_SNOW"})
 
+# Params with no GRIB parameter of their own, written with local parameter numbers
+# (GRIB2 reserves 192-254 for local use; these are unused in the COSMO definitions).
+# eccodes reads them as "unknown", so they are selected by their codes and named here.
+# The inference config that writes them must use the same codes.
+LOCAL_GRIB_PARAMS: dict[str, dict[str, int]] = {
+    # THX lightning strike counts within 4/8/16 km in the past hour (lightning decoder)
+    "LC_4KM_1H": {"discipline": 0, "parameterCategory": 17, "parameterNumber": 200},
+    "LC_8KM_1H": {"discipline": 0, "parameterCategory": 17, "parameterNumber": 201},
+    "LC_16KM_1H": {"discipline": 0, "parameterCategory": 17, "parameterNumber": 202},
+}
+
 # Spatial/multi-field derivations: output param → required input params.
 # A source that provides the param natively (e.g. the derive-diagnostic
 # post-processor of anemoi-plugins-meteoswiss) is used as is; otherwise
@@ -406,6 +417,11 @@ def _open_analysis_zarr(root: Path, params: list[str]) -> xr.Dataset:
             unavailable,
         )
         params_with_altitude = [p for p in params_with_altitude if p not in unavailable]
+    # FIS is only wanted for the elevation coordinate: a dataset without it (e.g. lightning
+    # counts) is verified without elevation.
+    if zarr_names["FIS"] not in ds.attrs["variables"] and "FIS" not in params:
+        LOG.info("%s has no FIS; no elevation coordinate.", root.name)
+        params_with_altitude = [p for p in params_with_altitude if p != "FIS"]
 
     # select variables and squeeze ensemble dimension
     ds = ds.sel(variable=[zarr_names[p] for p in params_with_altitude]).squeeze(
@@ -741,12 +757,27 @@ def _load_forecast_data_from_grib(files: list[Path], params: list[str]) -> xr.Da
     Cumulative-from-start fields (e.g. TOT_PREC) are returned without
     disaggregation — that is the caller's responsibility.
     """
+    local = [p for p in params if p in LOCAL_GRIB_PARAMS]
+    params = [p for p in params if p not in LOCAL_GRIB_PARAMS]
     # Extend param selection to include IFS aliases so that global-model GRIB files
     # (which use IFS shortNames like "tp", "2t") are also matched.
     params_extended = list(
         {p for p in params} | {_ICON_TO_IFS[p] for p in params if p in _ICON_TO_IFS}
     )
-    ds = load_from_grib_file(files, {"parameter.variable": params_extended})
+    ds = xr.Dataset()
+    if params:
+        ds = load_from_grib_file(files, {"parameter.variable": params_extended})
+    for p in local:
+        codes = {f"metadata.{k}": v for k, v in LOCAL_GRIB_PARAMS[p].items()}
+        local_ds = load_from_grib_file(files, codes)
+        if local_ds.data_vars:
+            # each selection holds one parameter, named "unknown" by eccodes
+            ds = ds.merge(
+                local_ds.rename({next(iter(local_ds.data_vars)): p}),
+                compat="no_conflicts",
+                combine_attrs="drop_conflicts",
+                join="outer",
+            )
 
     return _mask_icon_missing_values(rename_ifs_to_icon(ds, _IFS_TO_ICON))
 

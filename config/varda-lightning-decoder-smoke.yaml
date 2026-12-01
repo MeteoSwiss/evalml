@@ -1,0 +1,96 @@
+# yaml-language-server: $schema=../workflow/tools/config.schema.json
+description: |
+  Pipeline test of the lightning decoder chain (varda-temporal-downscaler-det-sgm,
+  5_lightning_decoder_pipeline_test): warm-mesa -> stage C + lightning decoder, lightning
+  strike counts verified against one week built with the production recipe
+  (2024-08-01..07). One init, 24 h. Checks that the pipeline runs end to end; the
+  checkpoint has no skill.
+
+config_label: varda-lightning-decoder-smoke
+
+dates:
+  - 2024-08-02T00:00
+
+runs:
+  - temporal_downscaler:
+      checkpoint: /users/illornsj/pyprojects/devml/varda-temporal-downscaler-det-sgm/data/output/5_lightning_decoder_pipeline_test/checkpoint_5_lightning_decoder_pipeline_test/0fb8cc94cbed4af79b45246015f2de8b/inference-last.ckpt
+      label: Lightning decoder (smoke)
+      # From +1 h: lightning is never an input, so there is no lightning field at step 0.
+      steps: 1/24/1
+      config: resources/inference/configs/sgm-temporal-downscaler-lightning.yaml
+      inference_resources: # as the RC downscaler: 2 per node, ~150 GB each
+        cpus_per_task: 64
+        mem_mb_per_cpu: 3000
+        runtime: 60m
+      # Trained from editable installs (varda-temporal-downscaler-det-sgm, branch
+      # feat/lightning-decoder, upstream anemoi): the checkpoint records file:// sources, so
+      # pin the workspace's submodule commits (all on upstream main).
+      extra_requirements:
+        - git+https://github.com/ecmwf/anemoi-core.git@e2b12f81ac2e6a419903c31c873e266796af7a0d#subdirectory=models
+        - git+https://github.com/ecmwf/anemoi-core.git@e2b12f81ac2e6a419903c31c873e266796af7a0d#subdirectory=graphs
+        - git+https://github.com/ecmwf/anemoi-datasets.git@7597d85ec759aa8c21f87a30e706e767b7800697
+        - git+https://github.com/ecmwf/anemoi-inference.git@a43855a04eae6e3a65943b4ad866dfc5bb1a6ed5
+        - git+https://github.com/MeteoSwiss/anemoi-plugins-meteoswiss.git@c7ca9b2e14cae7a3497f62d69b9ddcb6a4b43c8c
+      # warm-mesa: varda-forecaster-det-sgm v2 (cloud cover + skin temperature), which stage C
+      # needs as inputs. Its fine-tuning used ICON-CH1 analyses up to 2025-03-31.
+      forecaster:
+        checkpoint: warm-mesa
+        config: resources/inference/configs/sgm-multidataset-forecaster-global-ich1-oper-clouds.yaml
+        steps: 0/24/6
+        extra_requirements: # as in the RC evaluation (rc-cloud-skt-eval)
+          - earthkit-utils<0.2.0
+          - earthkit-data<0.19.0
+          - anemoi-inference==0.11.1
+
+truth:
+  label: THX lightning (pipeline-test week)
+  root: /users/illornsj/symlinks-scratch/lightning-anemoi-dataset/pipeline-test-lightning-thx-1km-2024-08w1-1h.zarr
+
+experiment:
+  params:
+    - LC_4KM_1H
+    - LC_8KM_1H
+    - LC_16KM_1H
+  stratification:
+    regions:
+      - icon
+      - mittelland
+      - berge
+      - alpennordseite
+      - alpensuedseite
+      - jura
+    root: /store_new/mch/msopr/ml/regions/Prognoseregionen_LV95_20220517
+  # Event scores at >= 1 and >= 10 strikes in the hour (counts are integers).
+  thresholds:
+    LC_4KM_1H:
+      gt: [0.5, 9.5]
+    LC_8KM_1H:
+      gt: [0.5, 9.5]
+    LC_16KM_1H:
+      gt: [0.5, 9.5]
+  dashboard:
+    stratification:
+      - init_hour
+  scoremaps:
+    enabled: false
+  sal:
+    enabled: false
+
+# T_2M/PS only, and the lightning truth has no elevation.
+lapse_rate_correction: false
+
+locations:
+  output_root: output/
+
+profile:
+  executor: slurm
+  global_resources:
+    gpus: 16
+  default_resources:
+    slurm_partition: "postproc"
+    cpus_per_task: 1
+    mem_mb_per_cpu: 1800
+    runtime: "1h"
+    gpus: 0
+    slurm_account: s83
+  jobs: 50
