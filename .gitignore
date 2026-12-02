@@ -14,10 +14,12 @@ _dev
 .vscode
 .idea
 .snakemake
-output
+output*
 figures
 _sandbox/
 experiment_report.html
+.local
+.claude
 
 # Jupyter Notebook checkpoints
 .ipynb_checkpoints/
