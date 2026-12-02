@@ -319,7 +319,6 @@ rule verification_scoremaps:
         fcst_steps=lambda wc: RUN_CONFIGS[wc.run_id]["steps"],
         truth=config["truth"]["root"],
         truth_label=config["truth"]["label"],
-        truth=config["truth"]["root"],
         reftimes=" ".join(t.strftime("%Y%m%d%H%M") for t in REFTIMES),
         run_root=lambda wc: (Path(OUT_ROOT) / f"data/runs/{wc.run_id}").resolve(),
     shell:
@@ -358,7 +357,6 @@ rule verification_scoremaps_baseline:
     params:
         baseline_steps=lambda wc: BASELINE_CONFIGS[wc.baseline_id]["steps"],
         member=lambda wc: BASELINE_CONFIGS[wc.baseline_id].get("member", "000"),
-        truth=config["truth"]["root"],
         reftimes=" ".join(t.strftime("%Y%m%d%H%M") for t in REFTIMES),
         truth=config["truth"]["root"],
     shell:
@@ -457,7 +455,7 @@ rule verification_sal_baseline:
         uv run {input.script} \
             --baseline_root {input.forecast} \
             --reftimes {params.reftimes} \
-            --truth {params.truth} \
+            --truth {input.truth} \
             --step {wildcards.leadtime} \
             --param {wildcards.param} \
             --member "{params.member}" \

@@ -566,12 +566,6 @@ SCORECARD_CONFIGS = (
 )
 
 
-# Period-accumulated params and the lead-time producibility logic now live in the
-# importable evalml.resolution module so the standalone publication tooling can reuse
-# the exact same logic. Re-exported here under their historical names.
-from evalml.resolution import ACCUMULATED_PARAMS, resolve_leadtimes  # noqa: E402,F401
-
-
 def balfrin_cpus(mem_mb, actual_cpus=1, node_mem_mb=512_000, node_cpus=256):
     """Minimum cores to request on Balfrin based on memory usage.
 
