@@ -214,7 +214,7 @@ rule verification_scoremaps:
     resources:
         cpus_per_task=2,
         mem_mb=50_000,
-        runtime="60m",
+        runtime="2h",
     # wildcard_constraints:
     # run_id="^" # to avoid ambiguitiy with run_baseline_verif
     # TODO: implement logic to use experiment name instead of run_id as wildcard

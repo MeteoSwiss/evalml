@@ -6,8 +6,6 @@ description: |
   the observations from jretrieve, so only the candidate needs inference here.
 
 dates:
-  start: 2025-06-27T18:00
-  end: 2025-06-27T18:00
   - 2025-06-27T18:00
 
 runs:

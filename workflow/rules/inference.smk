@@ -338,8 +338,7 @@ rule inference_execute:
                 --time={resources.runtime} \
                 --gres={resources.gres} \
                 --ntasks={resources.ntasks} \
-                squashfs-mount -s {params.env_path}:/user-environment -- bash -c '_run_inference /user-environment' \
-                || echo "[$(date)] WARNING: anemoi-inference exited with non-zero status $?, checking if output was produced..."
+                squashfs-mount -s {params.env_path}:/user-environment -- bash -c '_run_inference /user-environment'
         ) >{log} 2>&1
         touch {output.okfile}
         """
