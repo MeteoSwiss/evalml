@@ -535,7 +535,7 @@ def _write_grib(path, fields: list[tuple[str, int, float]]) -> None:
             else:
                 eccodes.codes_set(h, "shortName", param)
                 eccodes.codes_set(h, "step", step)
-            n = eccodes.codes_get(h, "numberOfValues")
+            n = eccodes.codes_get_long(h, "numberOfValues")
             eccodes.codes_set_values(h, np.full(n, value))
             eccodes.codes_write(h, f)
             eccodes.codes_release(h)

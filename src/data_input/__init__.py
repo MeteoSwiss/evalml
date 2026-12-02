@@ -2,7 +2,7 @@ import json
 import logging
 import re
 import urllib.request
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Callable, Literal, Any
@@ -617,7 +617,7 @@ def _discover_icon_member_ids(
     )
 
 
-def load_from_grib_file(file: str | list[str], sel_kwargs):
+def load_from_grib_file(file: str | Path | Sequence[str | Path], sel_kwargs):
     # Coerce Path objects to str: earthkit-data unwraps a single-element list
     # into one File source without converting, and then fails on non-str paths.
     if isinstance(file, (list, tuple)):
