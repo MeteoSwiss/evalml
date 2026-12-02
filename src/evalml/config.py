@@ -293,6 +293,15 @@ class ScoreMapsConfig(BaseModel):
             "view, or zero-padded hour strings like '00', '06', '12', '18'."
         ),
     )
+    participants: Optional[List[str]] = Field(
+        default=None,
+        description=(
+            "Labels of the runs and baselines to compute score maps for. Omit to "
+            "include every participant. Score maps loop over all reference times, so "
+            "leaving out costly sources (e.g. an ensemble-mean baseline) saves a lot "
+            "of compute."
+        ),
+    )
 
     model_config = {"extra": "forbid"}
 
@@ -1129,8 +1138,12 @@ class ConfigModel(BaseModel):
         ):
             if cfg is None or not cfg.enabled:
                 continue
+            selected = getattr(cfg, "participants", None)
             for item in self.runs:
-                steps = getattr(item, next(iter(type(item).model_fields))).steps
+                entry = getattr(item, next(iter(type(item).model_fields)))
+                if selected is not None and entry.label not in selected:
+                    continue
+                steps = entry.steps
                 start, end, step = map(int, steps.split("/"))
                 leadtimes = getattr(cfg, field)
                 unsupported = set(leadtimes) - set(range(start, end + 1, step))
@@ -1139,6 +1152,23 @@ class ConfigModel(BaseModel):
                         f"{label}.{field} contains {sorted(unsupported)} h which are not "
                         f"produced by participant with steps '{steps}'."
                     )
+        return self
+
+    @model_validator(mode="after")
+    def validate_scoremap_participants(self) -> "ConfigModel":
+        sm = self.experiment.scoremaps if self.experiment else None
+        if sm is None or not sm.enabled or sm.participants is None:
+            return self
+        labels = [
+            getattr(item, next(iter(type(item).model_fields))).label
+            for item in self.runs
+        ]
+        unknown = [p for p in sm.participants if p not in labels]
+        if unknown:
+            raise ValueError(
+                f"scoremaps.participants {unknown} do not match the label of any "
+                f"entry in `runs`: {labels}"
+            )
         return self
 
     @model_validator(mode="after")

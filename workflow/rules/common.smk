@@ -312,6 +312,15 @@ def collect_all_baselines():
     return baselines
 
 
+def scoremap_participants(ids, configs) -> list:
+    """The ids among `ids` whose label is selected in experiment.scoremaps.participants
+    (all of them when the selection is omitted)."""
+    selected = (EXPERIMENT_CONFIG.get("scoremaps") or {}).get("participants")
+    if selected is None:
+        return list(ids)
+    return [i for i in ids if configs[i].get("label") in selected]
+
+
 def resolve_reference_id(label: str) -> str:
     """Resolve a scorecard reference label to its participant ID.
 

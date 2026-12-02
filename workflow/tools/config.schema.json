@@ -1225,6 +1225,22 @@
           },
           "title": "Init Hours",
           "type": "array"
+        },
+        "participants": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Labels of the runs and baselines to compute score maps for. Omit to include every participant. Score maps loop over all reference times, so leaving out costly sources (e.g. an ensemble-mean baseline) saves a lot of compute.",
+          "title": "Participants"
         }
       },
       "title": "ScoreMapsConfig",

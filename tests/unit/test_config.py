@@ -282,3 +282,36 @@ def test_spectra_init_hours_must_not_be_empty():
     with pytest.raises(ValidationError):
         SpectraConfig(init_hours=[])
     assert SpectraConfig(init_hours=[0, 12]).init_hours == [0, 12]
+
+
+def _with_scoremaps(config, **kwargs):
+    config["experiment"]["scoremaps"] = {"enabled": True, "leadtimes": [6], **kwargs}
+    return config
+
+
+def test_scoremap_participants_default_to_all(example_config):
+    cfg = ConfigModel.model_validate(_with_scoremaps(example_config))
+    assert cfg.experiment.scoremaps.participants is None
+
+
+def test_scoremap_participants_must_be_known_labels(example_config):
+    with pytest.raises(ValueError, match="scoremaps.participants"):
+        ConfigModel.model_validate(
+            _with_scoremaps(example_config, participants=["no-such-label"])
+        )
+
+
+def test_scoremap_leadtimes_checked_only_for_selected_participants(example_config):
+    labels = [
+        item[k]["label"]
+        for item in example_config["runs"]
+        for k in item
+        if "label" in item[k]
+    ]
+    # some example participant does not produce 999h; with an empty selection no
+    # participant is checked, so the config validates
+    config = _with_scoremaps(example_config, leadtimes=[999], participants=[])
+    ConfigModel.model_validate(config)
+    config["experiment"]["scoremaps"]["participants"] = labels
+    with pytest.raises(ValueError, match=r"scoremaps.leadtimes contains \[999\]"):
+        ConfigModel.model_validate(config)
