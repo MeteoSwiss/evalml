@@ -185,13 +185,21 @@ if (sysData.length > 0) {
       columns: 4,
       resolve: { scale: { x: "independent", y: "independent" } },
     };
-    vegaEmbed(target, spec, { actions: false }).catch(err => {
-      console.error("[dashboard] system metrics chart failed", err);
-      target.textContent = "System metrics chart failed: " + err;
-    });
+    console.log("[dashboard] system metrics: rendering " + metrics.length + " panel(s), " + rows.length + " value(s)");
+    vegaEmbed(target, spec, { actions: false })
+      .then(() => console.log("[dashboard] system metrics: rendered"))
+      .catch(err => {
+        console.error("[dashboard] system metrics chart failed", err);
+        target.textContent = "System metrics chart failed: " + err;
+      });
   }
 
-  updateSysChart();
+  // Render when the tab is shown: Vega does not lay out reliably in a hidden
+  // (display: none) container. The generic tab handler registered above runs
+  // first and makes the tab visible.
+  const sysTabBtn = document.querySelector('.tab-link[data-tab="tab_sysmetrics"]');
+  if (sysTabBtn) sysTabBtn.addEventListener("click", updateSysChart);
+  if (document.getElementById("tab_sysmetrics").classList.contains("active")) updateSysChart();
 }
 // ---------------------------------------------------------------------------
 // Data
