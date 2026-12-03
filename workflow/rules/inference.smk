@@ -322,6 +322,20 @@ rule inference_execute:
                     CMD_ARGS+=(runner.parallel.cluster=slurm)
                 fi
 
+                # Task 0 collects GPU metrics on the compute node while inference runs.
+                # nvidia-smi is a system binary, available outside the uenv. Nodes are
+                # shared and nvidia-smi sees all their GPUs, so restrict dmon to the
+                # step's GPUs (SLURM_STEP_GPUS holds the physical nvidia-smi indices).
+                if [ "${{SLURM_PROCID:-0}}" = "0" ]; then
+                    echo "$SLURM_JOB_ID" > "$METRICS_DIR/slurm_job_id"
+                    STEP_GPUS="${{SLURM_STEP_GPUS:-${{SLURM_JOB_GPUS:-}}}}"
+                    echo "$STEP_GPUS" > "$METRICS_DIR/slurm_step_gpus"
+                    nvidia-smi dmon -s pucvmet -d 5 -o DT ${{STEP_GPUS:+-i "$STEP_GPUS"}} \
+                        > "$METRICS_DIR/gpu_metrics.log" 2>/dev/null &
+                    DMON_PID=$!
+                    trap 'kill $DMON_PID 2>/dev/null; wait $DMON_PID 2>/dev/null' EXIT INT TERM
+                fi
+
                 # Equivalent to `anemoi-inference run`, but imports pyproj before eccodes:
                 # the eckitlib wheel bundles its own PROJ, which aborts at exit (double free)
                 # if loaded before pyproj. See https://github.com/ecmwf/eckit/issues/354
@@ -329,6 +343,7 @@ rule inference_execute:
                     run config.yaml "${{CMD_ARGS[@]}}"
             }}
             export -f _run_inference
+            export METRICS_DIR={params.workdir}
 
             srun \
                 --job-name=anemoi-inference \
@@ -342,6 +357,16 @@ rule inference_execute:
                 --gres={resources.gres} \
                 --ntasks={resources.ntasks} \
                 bash -c '_run_inference'
+
+            # Post-job: collect Slurm CPU/memory accounting once sacct catches up
+            if [ -f "$METRICS_DIR/slurm_job_id" ]; then
+                SLURM_JOB=$(cat "$METRICS_DIR/slurm_job_id")
+                sleep 5
+                sacct -j "$SLURM_JOB" \
+                    --parsable2 \
+                    --format=JobID,JobName,Elapsed,CPUTime,TotalCPU,AllocCPUS,MaxRSS,MaxVMSize,AveRSS,MaxDiskRead,MaxDiskWrite \
+                    > "$METRICS_DIR/slurm_metrics.log" 2>/dev/null || true
+            fi
         ) >{log} 2>&1
         touch {output.okfile}
         """
