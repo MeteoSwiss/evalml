@@ -90,66 +90,84 @@ if (sysData.length > 0) {
   document.getElementById("sys-metric-select").addEventListener("change", updateSysChart);
 
   // Histogram of per-forecast values: one panel per metric, one colour per
-  // source / model type. Bars of different series overlap (no stacking).
-  const sysSpec = {
-    "data": { "values": sysData },
-    "transform": [
-      { "calculate": "datum.source + ' (' + datum.model_type + ')'", "as": "series" },
-    ],
-    "facet": { "field": "metric", "type": "nominal", "title": null },
-    "columns": 4,
-    "resolve": { "scale": { "x": "independent", "y": "independent" } },
-    "spec": {
-      "width": 300,
-      "height": 200,
-      "mark": { "type": "bar", "opacity": 0.6, "binSpacing": 0 },
-      "encoding": {
-        "x": {
-          "field": "value",
-          "type": "quantitative",
-          "bin": { "maxbins": 30 },
-          "title": null
+  // source / model type. Each panel is binned separately (a faceted chart would
+  // bin all metrics over their joint range). Bars of different series overlap.
+  sysData.forEach(d => { d.series = d.source + " (" + d.model_type + ")"; });
+  const SYS_SERIES = [...new Set(sysData.map(d => d.series))].sort();
+  const SYS_MAXBINS = 20;
+
+  // Bin extent and x domain of one metric's panel.
+  //  - percentages: fixed 0-100
+  //  - otherwise: the data range, extended to zero if the values lie closer to
+  //    zero than their spread; padded if all values are equal
+  function sysExtent(metric, values) {
+    if (metric.endsWith("(%)")) return { extent: [0, 100], domain: [0, 100] };
+    let lo = Math.min(...values);
+    let hi = Math.max(...values);
+    if (lo > 0 && lo < hi - lo) lo = 0;
+    if (hi === lo) {
+      const pad = Math.abs(hi) * 0.05 || 1;
+      lo -= pad;
+      hi += pad;
+    }
+    return { extent: [lo, hi], domain: lo === 0 ? { unionWith: [0] } : undefined };
+  }
+
+  function sysPanel(metric, rows) {
+    const { extent, domain } = sysExtent(metric, rows.map(d => d.value));
+    const bin = { maxbins: SYS_MAXBINS, extent: extent };
+    const x = {
+      field: "value",
+      type: "quantitative",
+      bin: bin,
+      title: metric,
+    };
+    if (domain) x.scale = { domain: domain };
+    return {
+      data: { values: rows },
+      width: 300,
+      height: 200,
+      mark: { type: "bar", opacity: 0.6, binSpacing: 1 },
+      encoding: {
+        x: x,
+        y: {
+          aggregate: "count",
+          type: "quantitative",
+          title: "Number of forecasts",
+          stack: null,
+          axis: { tickMinStep: 1 },
         },
-        "y": {
-          "aggregate": "count",
-          "type": "quantitative",
-          "title": "Number of forecasts",
-          "stack": null
+        color: {
+          field: "series",
+          type: "nominal",
+          scale: { domain: SYS_SERIES },
+          legend: { orient: "top", title: "Source (model type)" },
         },
-        "color": {
-          "field": "series",
-          "type": "nominal",
-          "legend": { "orient": "top", "title": "Source (model type)" }
-        },
-        "tooltip": [
-          { "field": "series", "type": "nominal", "title": "Source (model type)" },
-          { "field": "metric", "type": "nominal", "title": "Metric" },
-          { "field": "value", "type": "quantitative", "bin": { "maxbins": 30 }, "title": "Range" },
-          { "aggregate": "count", "type": "quantitative", "title": "Forecasts" },
+        tooltip: [
+          { field: "series", type: "nominal", title: "Source (model type)" },
+          { field: "value", type: "quantitative", bin: bin, title: metric },
+          { aggregate: "count", type: "quantitative", title: "Forecasts" },
         ],
       },
-    },
-  };
+    };
+  }
 
   function updateSysChart() {
     const selectedModelTypes = getSelected("sys-model-type-select");
     const selectedSources = getSelected("sys-source-select");
     const selectedMetrics = getSelected("sys-metric-select");
-    const newSpec = JSON.parse(JSON.stringify(sysSpec));
-    const filters = [];
-    if (selectedModelTypes.length > 0) {
-      filters.push({ field: "model_type", oneOf: selectedModelTypes });
-    }
-    if (selectedSources.length > 0) {
-      filters.push({ field: "source", oneOf: selectedSources });
-    }
-    if (selectedMetrics.length > 0) {
-      filters.push({ field: "metric", oneOf: selectedMetrics });
-    }
-    if (filters.length > 0) {
-      newSpec.transform.unshift({ filter: { and: filters } });
-    }
-    vegaEmbed("#sys-vis", newSpec, { actions: false });
+    const rows = sysData.filter(d =>
+      (selectedModelTypes.length === 0 || selectedModelTypes.includes(d.model_type)) &&
+      (selectedSources.length === 0 || selectedSources.includes(d.source)) &&
+      (selectedMetrics.length === 0 || selectedMetrics.includes(d.metric))
+    );
+    const metrics = [...new Set(rows.map(d => d.metric))].sort();
+    const spec = {
+      concat: metrics.map(m => sysPanel(m, rows.filter(d => d.metric === m))),
+      columns: 4,
+      resolve: { scale: { x: "independent", y: "independent" } },
+    };
+    vegaEmbed("#sys-vis", spec, { actions: false });
   }
 
   updateSysChart();
