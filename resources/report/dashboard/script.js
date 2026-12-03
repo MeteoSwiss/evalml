@@ -91,6 +91,11 @@ if (sysData.length > 0) {
   sysData.forEach(d => { d.series = d.source + " (" + d.model_type + ")"; });
   const SYS_SERIES = [...new Set(sysData.map(d => d.series))].sort();
   const SYS_MAXBINS = 20;
+  // Vega-Lite's default categorical palette, fixed so that the separate panels
+  // and the HTML legend agree on the colours.
+  const SYS_COLORS = ["#4c78a8", "#f58518", "#e45756", "#72b7b2", "#54a24b",
+                      "#eeca3b", "#b279a2", "#ff9da6", "#9d755d", "#bab0ac"];
+  const sysColor = series => SYS_COLORS[SYS_SERIES.indexOf(series) % SYS_COLORS.length];
 
   // Round a raw bin width up to 1, 2 or 5 times a power of ten.
   function niceStep(raw) {
@@ -152,8 +157,8 @@ if (sysData.length > 0) {
         color: {
           field: "series",
           type: "nominal",
-          scale: { domain: SYS_SERIES },
-          legend: { orient: "top", title: "Source (model type)", labelLimit: 0 },
+          scale: { domain: SYS_SERIES, range: SYS_COLORS },
+          legend: null,
         },
         tooltip: [
           { field: "series", type: "nominal", title: "Source (model type)" },
@@ -180,21 +185,34 @@ if (sysData.length > 0) {
       target.textContent = "No system metrics for the current selection.";
       return;
     }
-    const spec = {
-      concat: metrics.map(m => sysPanel(m, rows.filter(d => d.metric === m))),
-      columns: 4,
-      resolve: { scale: { x: "independent", y: "independent" } },
-    };
+    // One single-view chart per metric: a Vega-Lite concat view reports a 0x0
+    // size, and browsers then show an empty SVG.
+    target.innerHTML = "";
+    const legend = document.createElement("div");
+    legend.style.cssText = "display:flex; flex-wrap:wrap; gap:1rem; font-size:0.8rem; margin-bottom:0.5rem;";
+    [...new Set(rows.map(d => d.series))].sort().forEach(series => {
+      const item = document.createElement("span");
+      const swatch = document.createElement("span");
+      swatch.style.cssText = "display:inline-block; width:12px; height:12px; margin-right:4px; opacity:0.6; vertical-align:middle; background:" + sysColor(series);
+      item.appendChild(swatch);
+      item.appendChild(document.createTextNode(series));
+      legend.appendChild(item);
+    });
+    target.appendChild(legend);
+    const grid = document.createElement("div");
+    grid.style.cssText = "display:flex; flex-wrap:wrap; gap:1rem;";
+    target.appendChild(grid);
+
     console.log("[dashboard] system metrics: rendering " + metrics.length + " panel(s), " + rows.length + " value(s)");
-    vegaEmbed(target, spec, { actions: false, renderer: "svg" })
+    Promise.all(metrics.map(m => {
+      const cell = document.createElement("div");
+      grid.appendChild(cell);
+      return vegaEmbed(cell, sysPanel(m, rows.filter(d => d.metric === m)), { actions: false, renderer: "svg" });
+    }))
       .then(() => {
-        const child = target.querySelector("svg, canvas");
-        const box = r => r ? Math.round(r.width) + "x" + Math.round(r.height) + "@" + Math.round(r.left) + "," + Math.round(r.top) : "none";
-        console.log(
-          "[dashboard] system metrics: rendered; container " + box(target.getBoundingClientRect()) +
-          ", " + (child ? child.tagName + " " + box(child.getBoundingClientRect()) : "no svg/canvas") +
-          ", tab visible: " + (target.offsetParent !== null)
-        );
+        const svg = grid.querySelector("svg");
+        const r = svg ? svg.getBoundingClientRect() : null;
+        console.log("[dashboard] system metrics: rendered; first panel " + (r ? Math.round(r.width) + "x" + Math.round(r.height) : "missing"));
       })
       .catch(err => {
         console.error("[dashboard] system metrics chart failed", err);
