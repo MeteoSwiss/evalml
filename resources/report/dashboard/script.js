@@ -153,7 +153,7 @@ if (sysData.length > 0) {
           field: "series",
           type: "nominal",
           scale: { domain: SYS_SERIES },
-          legend: { orient: "top", title: "Source (model type)" },
+          legend: { orient: "top", title: "Source (model type)", labelLimit: 0 },
         },
         tooltip: [
           { field: "series", type: "nominal", title: "Source (model type)" },
@@ -186,8 +186,16 @@ if (sysData.length > 0) {
       resolve: { scale: { x: "independent", y: "independent" } },
     };
     console.log("[dashboard] system metrics: rendering " + metrics.length + " panel(s), " + rows.length + " value(s)");
-    vegaEmbed(target, spec, { actions: false })
-      .then(() => console.log("[dashboard] system metrics: rendered"))
+    vegaEmbed(target, spec, { actions: false, renderer: "svg" })
+      .then(() => {
+        const child = target.querySelector("svg, canvas");
+        const box = r => r ? Math.round(r.width) + "x" + Math.round(r.height) + "@" + Math.round(r.left) + "," + Math.round(r.top) : "none";
+        console.log(
+          "[dashboard] system metrics: rendered; container " + box(target.getBoundingClientRect()) +
+          ", " + (child ? child.tagName + " " + box(child.getBoundingClientRect()) : "no svg/canvas") +
+          ", tab visible: " + (target.offsetParent !== null)
+        );
+      })
       .catch(err => {
         console.error("[dashboard] system metrics chart failed", err);
         target.textContent = "System metrics chart failed: " + err;
