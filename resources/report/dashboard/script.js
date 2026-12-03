@@ -43,10 +43,6 @@ function getSelected(id) {
   return choicesInstances[id] ? choicesInstances[id].getValue(true) : [];
 }
 
-// Initial chart
-updateChart()
-
-
 // ---- System metrics tab ----
 
 const sysDataEl = document.getElementById("sysmetrics-data");
@@ -96,12 +92,19 @@ if (sysData.length > 0) {
   const SYS_SERIES = [...new Set(sysData.map(d => d.series))].sort();
   const SYS_MAXBINS = 20;
 
-  // Bin extent and x domain of one metric's panel.
+  // Round a raw bin width up to 1, 2 or 5 times a power of ten.
+  function niceStep(raw) {
+    const mag = Math.pow(10, Math.floor(Math.log10(raw)));
+    const f = raw / mag;
+    return (f <= 1 ? 1 : f <= 2 ? 2 : f <= 5 ? 5 : 10) * mag;
+  }
+
+  // Bins of one metric's panel, returned as [lo, hi, step].
   //  - percentages: fixed 0-100
   //  - otherwise: the data range, extended to zero if the values lie closer to
   //    zero than their spread; padded if all values are equal
-  function sysExtent(metric, values) {
-    if (metric.endsWith("(%)")) return { extent: [0, 100], domain: [0, 100] };
+  function sysBins(metric, values) {
+    if (metric.endsWith("(%)")) return [0, 100, 5];
     let lo = Math.min(...values);
     let hi = Math.max(...values);
     if (lo > 0 && lo < hi - lo) lo = 0;
@@ -110,26 +113,35 @@ if (sysData.length > 0) {
       lo -= pad;
       hi += pad;
     }
-    return { extent: [lo, hi], domain: lo === 0 ? { unionWith: [0] } : undefined };
+    const step = niceStep((hi - lo) / SYS_MAXBINS);
+    lo = Math.floor(lo / step) * step;
+    hi = Math.max(Math.ceil(hi / step) * step, lo + step);
+    return [lo, hi, step];
   }
 
+  // Bins are computed here rather than by Vega-Lite, so each panel has its own
+  // bins and x range.
   function sysPanel(metric, rows) {
-    const { extent, domain } = sysExtent(metric, rows.map(d => d.value));
-    const bin = { maxbins: SYS_MAXBINS, extent: extent };
-    const x = {
-      field: "value",
-      type: "quantitative",
-      bin: bin,
-      title: metric,
-    };
-    if (domain) x.scale = { domain: domain };
+    const [lo, hi, step] = sysBins(metric, rows.map(d => d.value));
+    const nbins = Math.round((hi - lo) / step);
+    const binned = rows.map(d => {
+      const i = Math.min(Math.max(Math.floor((d.value - lo) / step), 0), nbins - 1);
+      return { ...d, bin_start: lo + i * step, bin_end: lo + (i + 1) * step };
+    });
     return {
-      data: { values: rows },
+      data: { values: binned },
       width: 300,
       height: 200,
       mark: { type: "bar", opacity: 0.6, binSpacing: 1 },
       encoding: {
-        x: x,
+        x: {
+          field: "bin_start",
+          type: "quantitative",
+          bin: "binned",
+          title: metric,
+          scale: { domain: [lo, hi] },
+        },
+        x2: { field: "bin_end" },
         y: {
           aggregate: "count",
           type: "quantitative",
@@ -145,7 +157,8 @@ if (sysData.length > 0) {
         },
         tooltip: [
           { field: "series", type: "nominal", title: "Source (model type)" },
-          { field: "value", type: "quantitative", bin: bin, title: metric },
+          { field: "bin_start", type: "quantitative", title: "From" },
+          { field: "bin_end", type: "quantitative", title: "To" },
           { aggregate: "count", type: "quantitative", title: "Forecasts" },
         ],
       },
@@ -161,13 +174,21 @@ if (sysData.length > 0) {
       (selectedSources.length === 0 || selectedSources.includes(d.source)) &&
       (selectedMetrics.length === 0 || selectedMetrics.includes(d.metric))
     );
+    const target = document.getElementById("sys-vis");
     const metrics = [...new Set(rows.map(d => d.metric))].sort();
+    if (metrics.length === 0) {
+      target.textContent = "No system metrics for the current selection.";
+      return;
+    }
     const spec = {
       concat: metrics.map(m => sysPanel(m, rows.filter(d => d.metric === m))),
       columns: 4,
       resolve: { scale: { x: "independent", y: "independent" } },
     };
-    vegaEmbed("#sys-vis", spec, { actions: false });
+    vegaEmbed(target, spec, { actions: false }).catch(err => {
+      console.error("[dashboard] system metrics chart failed", err);
+      target.textContent = "System metrics chart failed: " + err;
+    });
   }
 
   updateSysChart();

@@ -278,6 +278,10 @@ window.onerror = function(msg, src, line, col, err) {
     var d = document.getElementById("js-error-box");
     if (d) d.innerHTML += "<p>" + msg + " @ " + src + ":" + line + "</p>";
 };
+window.addEventListener("unhandledrejection", function(ev) {
+    var d = document.getElementById("js-error-box");
+    if (d) { d.innerHTML += "<p>Unhandled rejection: " + ev.reason + "</p>"; d.style.display = ""; }
+});
 </script>
 <div id="js-error-box" style="color:red;font-size:12px;border:1px solid red;padding:4px;margin:4px;display:none;"></div>
 <script>document.getElementById("js-error-box").style.display="";</script>
