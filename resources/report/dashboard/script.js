@@ -89,62 +89,43 @@ if (sysData.length > 0) {
   });
   document.getElementById("sys-metric-select").addEventListener("change", updateSysChart);
 
+  // Histogram of per-forecast values: one panel per metric, one colour per
+  // source / model type. Bars of different series overlap (no stacking).
   const sysSpec = {
     "data": { "values": sysData },
+    "transform": [
+      { "calculate": "datum.source + ' (' + datum.model_type + ')'", "as": "series" },
+    ],
     "facet": { "field": "metric", "type": "nominal", "title": null },
     "columns": 4,
-    "resolve": { "scale": { "x": "shared", "y": "independent" } },
+    "resolve": { "scale": { "x": "independent", "y": "independent" } },
     "spec": {
-      "params": [
-        {
-          "name": "xZoom",
-          "select": {
-            "type": "interval",
-            "encodings": ["x"],
-            "zoom": "wheel![!event.shiftKey]"
-          },
-          "bind": "scales"
-        }
-      ],
       "width": 300,
       "height": 200,
-      "mark": { "type": "line", "point": { "filled": true, "size": 50 } },
+      "mark": { "type": "bar", "opacity": 0.6, "binSpacing": 0 },
       "encoding": {
         "x": {
-          "field": "init_time",
-          "type": "temporal",
-          "title": null,
-          "axis": { "labelAngle": -30, "format": "%b %d" }
-        },
-        "y": {
           "field": "value",
           "type": "quantitative",
-          "title": null,
-          "scale": { "zero": true }
+          "bin": { "maxbins": 30 },
+          "title": null
+        },
+        "y": {
+          "aggregate": "count",
+          "type": "quantitative",
+          "title": "Number of forecasts",
+          "stack": null
         },
         "color": {
-          "field": "source",
+          "field": "series",
           "type": "nominal",
-          "legend": { "orient": "top", "title": "Source" }
-        },
-        "shape": {
-          "field": "model_type",
-          "type": "nominal",
-          "legend": { "orient": "top", "title": "Model type" }
-        },
-        "strokeDash": {
-          "field": "model_type",
-          "type": "nominal",
-          "legend": { "orient": "top", "title": "Model type" }
+          "legend": { "orient": "top", "title": "Source (model type)" }
         },
         "tooltip": [
-          { "field": "source", "type": "nominal", "title": "Source" },
-          { "field": "model_type", "type": "nominal", "title": "Model type" },
-          { "field": "init_time", "type": "temporal", "title": "Init time", "format": "%Y-%m-%d %H:%M" },
+          { "field": "series", "type": "nominal", "title": "Source (model type)" },
           { "field": "metric", "type": "nominal", "title": "Metric" },
-          { "field": "value", "type": "quantitative", "title": "Value", "format": ".3f" },
-          { "field": "n_gpu", "type": "quantitative", "title": "GPUs" },
-          { "field": "job_id", "type": "nominal", "title": "Job ID" },
+          { "field": "value", "type": "quantitative", "bin": { "maxbins": 30 }, "title": "Range" },
+          { "aggregate": "count", "type": "quantitative", "title": "Forecasts" },
         ],
       },
     },
@@ -166,7 +147,7 @@ if (sysData.length > 0) {
       filters.push({ field: "metric", oneOf: selectedMetrics });
     }
     if (filters.length > 0) {
-      newSpec.transform = [{ filter: { and: filters } }];
+      newSpec.transform.unshift({ filter: { and: filters } });
     }
     vegaEmbed("#sys-vis", newSpec, { actions: false });
   }
