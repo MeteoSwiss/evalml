@@ -98,24 +98,31 @@ def parse_sacct_log(log_path: str) -> dict:
     return result
 
 
-def _parse_dmon_headers(header_line: str) -> dict[str, int]:
-    """Return {col_name: data_row_index} from a '# gpu …' nvidia-smi dmon header.
+def _dmon_row(col_names: list[str], fields: list[str]) -> dict[str, str]:
+    """Map an nvidia-smi dmon data row onto the column-name header.
 
-    The first token after '#' is 'gpu' — a row-type label, not a data column —
-    so actual data indices are offset by -1 relative to the token positions.
+    With ``-o DT`` the header reads ``#Date Time gpu pwr ...`` and aligns with
+    the data. Some layouts prefix the header with a row-type label (``# gpu ...``)
+    that has no data column, so align the columns from the right.
     """
-    tokens = header_line.lstrip("#").split()
-    return {name: i - 1 for i, name in enumerate(tokens) if i > 0}
+    offset = len(col_names) - len(fields)
+    if offset < 0:
+        return {}
+    return dict(zip(col_names[offset:], fields))
 
 
-def parse_gpu_metrics_log(log_path: str) -> dict:
-    """Parse gpu_metrics.log (nvidia-smi dmon -o DT) → GPU utilisation/memory/power dict."""
+def parse_gpu_metrics_log(log_path: str, gpu_ids: set[str] | None = None) -> dict:
+    """Parse gpu_metrics.log (nvidia-smi dmon) → GPU utilisation/memory/power dict.
+
+    ``gpu_ids`` restricts the statistics to these nvidia-smi GPU indices (the
+    GPUs allocated to the job); nvidia-smi on a shared node reports all GPUs.
+    """
     path = Path(log_path)
     if not path.exists() or path.stat().st_size == 0:
         return {}
 
-    col_idx: dict[str, int] = {}
-    data_rows: list[list[float]] = []
+    col_names: list[str] | None = None
+    rows: list[dict[str, str]] = []
 
     for raw_line in path.read_text().splitlines():
         line = raw_line.strip()
@@ -123,29 +130,34 @@ def parse_gpu_metrics_log(log_path: str) -> dict:
             continue
         if line.startswith("#"):
             tokens = line.lstrip("#").split()
-            # Column-name header contains 'sm' or 'Idx'; unit header contains '%' or 'W'
-            if "sm" in tokens or "Idx" in tokens:
-                col_idx = _parse_dmon_headers(line)
+            # The column-name header contains 'sm'; the units header does not.
+            if "sm" in tokens:
+                col_names = tokens
             continue
-        fields = line.split()
-        if len(fields) < 5 or not col_idx:
+        if col_names is None:
             continue
-        nums: list[float] = []
-        for f in fields:
-            try:
-                nums.append(float(f))
-            except ValueError:
-                nums.append(float("nan"))
-        data_rows.append(nums)
+        row = _dmon_row(col_names, line.split())
+        if not row:
+            continue
+        if gpu_ids:
+            idx = row.get("gpu", row.get("Idx"))
+            if idx is not None and idx not in gpu_ids:
+                continue
+        rows.append(row)
 
-    if not data_rows or not col_idx:
+    if not rows:
         return {}
 
     def _vals(col: str) -> list[float]:
-        idx = col_idx.get(col)
-        if idx is None:
-            return []
-        return [r[idx] for r in data_rows if idx < len(r) and math.isfinite(r[idx])]
+        out = []
+        for r in rows:
+            try:
+                v = float(r[col])
+            except (KeyError, ValueError):
+                continue
+            if math.isfinite(v):
+                out.append(v)
+        return out
 
     result: dict = {}
 
@@ -172,7 +184,11 @@ def parse_run_metrics(workdir: str) -> dict:
     result: dict = {}
 
     result.update(parse_sacct_log(str(wd / "slurm_metrics.log")))
-    result.update(parse_gpu_metrics_log(str(wd / "gpu_metrics.log")))
+    gpus_file = wd / "slurm_step_gpus"
+    gpu_ids = None
+    if gpus_file.exists():
+        gpu_ids = {g for g in gpus_file.read_text().strip().split(",") if g} or None
+    result.update(parse_gpu_metrics_log(str(wd / "gpu_metrics.log"), gpu_ids))
 
     job_id_file = wd / "slurm_job_id"
     if job_id_file.exists():

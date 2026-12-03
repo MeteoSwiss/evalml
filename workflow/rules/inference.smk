@@ -322,19 +322,23 @@ rule inference_execute:
                     CMD_ARGS+=(runner.parallel.cluster=slurm)
                 fi
 
-                # Equivalent to `anemoi-inference run`, but imports pyproj before eccodes:
-                # the eckitlib wheel bundles its own PROJ, which aborts at exit (double free)
-                # if loaded before pyproj. See https://github.com/ecmwf/eckit/issues/354
                 # Task 0 collects GPU metrics on the compute node while inference runs.
-                # nvidia-smi is a system binary, available outside the uenv.
+                # nvidia-smi is a system binary, available outside the uenv. Nodes are
+                # shared and nvidia-smi sees all their GPUs, so restrict dmon to the
+                # step's GPUs (SLURM_STEP_GPUS holds the physical nvidia-smi indices).
                 if [ "${{SLURM_PROCID:-0}}" = "0" ]; then
                     echo "$SLURM_JOB_ID" > "$METRICS_DIR/slurm_job_id"
-                    nvidia-smi dmon -s pucvmet -d 5 -o DT \
+                    STEP_GPUS="${{SLURM_STEP_GPUS:-${{SLURM_JOB_GPUS:-}}}}"
+                    echo "$STEP_GPUS" > "$METRICS_DIR/slurm_step_gpus"
+                    nvidia-smi dmon -s pucvmet -d 5 -o DT ${{STEP_GPUS:+-i "$STEP_GPUS"}} \
                         > "$METRICS_DIR/gpu_metrics.log" 2>/dev/null &
                     DMON_PID=$!
                     trap 'kill $DMON_PID 2>/dev/null; wait $DMON_PID 2>/dev/null' EXIT INT TERM
                 fi
 
+                # Equivalent to `anemoi-inference run`, but imports pyproj before eccodes:
+                # the eckitlib wheel bundles its own PROJ, which aborts at exit (double free)
+                # if loaded before pyproj. See https://github.com/ecmwf/eckit/issues/354
                 python -c 'import sys, importlib.util; importlib.util.find_spec("pyproj") and __import__("pyproj"); from anemoi.inference.__main__ import main; sys.argv[0] = "anemoi-inference"; sys.exit(main())' \
                     run config.yaml "${{CMD_ARGS[@]}}"
             }}

@@ -209,3 +209,38 @@ def test_melt_for_dashboard_exposes_model_type_and_distribution_metrics():
     assert metrics_present == {"Wall Time (min)", "GPU Hours"}
     # model_type must be present in every row
     assert all("model_type" in r for r in rows)
+
+
+# Real `nvidia-smi dmon -s pucvmet -o DT` layout (Balfrin): column-name header,
+# units header (contains 'Idx'), then one row per GPU on the node per sample.
+DMON_DT_CONTENT = """\
+#Date        Time         gpu    pwr  gtemp  mtemp     sm    mem    enc    dec    jpg    ofa   mclk   pclk  pviol  tviol     fb   bar1   ccpm  sbecc  dbecc    pci  rxpci  txpci
+#YYYYMMDD    HH:MM:SS     Idx      W      C      C      %      %      %      %      %      %    MHz    MHz      %   bool     MB     MB     MB   errs   errs   errs   MB/s   MB/s
+ 20261203    10:11:23       0    300     27     47     80     40      0      0      0      0   1593   1215      0      0  20000      0      0      0      0      0      1      1
+ 20261203    10:11:23       1    100     25     43     10      0      0      0      0      0   1593    210      0      0   1000      0      0      0      0      0      1      1
+ 20261203    10:11:28       0    320     27     47     90     45      0      0      0      0   1593   1215      0      0  22000      0      0      0      0      0      1      1
+ 20261203    10:11:28       1    100     25     43     30      0      0      0      0      0   1593    210      0      0   1000      0      0      0      0      0      1      1
+"""
+
+
+def test_parse_gpu_metrics_dt_layout(tmp_path):
+    log_file = tmp_path / "gpu_metrics.log"
+    log_file.write_text(DMON_DT_CONTENT)
+
+    result = parse_gpu_metrics_log(str(log_file))
+
+    assert result["gpu_util_mean"] == pytest.approx((80 + 10 + 90 + 30) / 4)
+    assert result["gpu_util_max"] == pytest.approx(90.0)
+    assert result["gpu_mem_used_max"] == pytest.approx(22000.0)
+    assert result["gpu_power_mean"] == pytest.approx((300 + 100 + 320 + 100) / 4)
+
+
+def test_parse_gpu_metrics_filters_job_gpus(tmp_path):
+    log_file = tmp_path / "gpu_metrics.log"
+    log_file.write_text(DMON_DT_CONTENT)
+
+    result = parse_gpu_metrics_log(str(log_file), gpu_ids={"0"})
+
+    assert result["gpu_util_mean"] == pytest.approx(85.0)
+    assert result["gpu_mem_used_mean"] == pytest.approx(21000.0)
+    assert result["gpu_power_mean"] == pytest.approx(310.0)
