@@ -12,6 +12,8 @@ SYSMETRICS_COLS = {
     "wall_time_s": "Wall Time (min)",
     "gpu_hours": "GPU Hours",
     "max_rss_mb": "Peak CPU Memory (MB)",
+    "cpu_util_pct": "Mean CPU Util (%)",
+    "cpu_cores_busy": "Mean Busy CPU Cores",
     "gpu_util_mean": "Mean GPU Util (%)",
     "gpu_util_max": "Peak GPU Util (%)",
     "gpu_mem_used_mean": "Mean GPU Memory (MiB)",
@@ -31,6 +33,27 @@ def _parse_elapsed(s: str) -> float | None:
         h, m, sec = s.split(":")
         return int(h) * 3600 + int(m) * 60 + int(sec)
     except Exception:
+        return None
+
+
+def _parse_cpu_time(s: str) -> float | None:
+    """Parse sacct TotalCPU '[D-][HH:]MM:SS[.mmm]' → seconds."""
+    s = s.strip()
+    if not s:
+        return None
+    try:
+        days = 0
+        if "-" in s:
+            d, s = s.split("-", 1)
+            days = int(d)
+        parts = [float(p) for p in s.split(":")]
+        if len(parts) == 2:
+            parts = [0.0, *parts]
+        if len(parts) != 3:
+            return None
+        h, m, sec = parts
+        return days * 86400 + h * 3600 + m * 60 + sec
+    except ValueError:
         return None
 
 
@@ -84,6 +107,18 @@ def parse_sacct_log(log_path: str) -> dict:
             val = _parse_elapsed(row.get("Elapsed", ""))
             if val is not None:
                 result["wall_time_s"] = val
+            # CPU time used (all steps) over wall time = mean number of busy
+            # cores (~1 for a single-threaded bottleneck); over the allocated
+            # CPU time = utilisation of the allocation (100 % = all cores busy).
+            cpu_s = _parse_cpu_time(row.get("TotalCPU", ""))
+            if cpu_s is not None and val:
+                result["cpu_cores_busy"] = round(cpu_s / val, 2)
+                try:
+                    n_cpu = int(row.get("AllocCPUS", ""))
+                except ValueError:
+                    n_cpu = 0
+                if n_cpu > 0:
+                    result["cpu_util_pct"] = round(100 * cpu_s / (val * n_cpu), 1)
             break
 
     # MaxRSS: take the maximum across all step rows (parent job entry is 0)

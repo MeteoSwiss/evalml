@@ -364,7 +364,7 @@ rule inference_execute:
                 sleep 5
                 sacct -j "$SLURM_JOB" \
                     --parsable2 \
-                    --format=JobID,JobName,Elapsed,CPUTime,MaxRSS,MaxVMSize,AveRSS,MaxDiskRead,MaxDiskWrite \
+                    --format=JobID,JobName,Elapsed,CPUTime,TotalCPU,AllocCPUS,MaxRSS,MaxVMSize,AveRSS,MaxDiskRead,MaxDiskWrite \
                     > "$METRICS_DIR/slurm_metrics.log" 2>/dev/null || true
             fi
         ) >{log} 2>&1

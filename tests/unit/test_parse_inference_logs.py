@@ -244,3 +244,42 @@ def test_parse_gpu_metrics_filters_job_gpus(tmp_path):
     assert result["gpu_util_mean"] == pytest.approx(85.0)
     assert result["gpu_mem_used_mean"] == pytest.approx(21000.0)
     assert result["gpu_power_mean"] == pytest.approx(310.0)
+
+
+# sacct output with TotalCPU/AllocCPUS, as written by inference_execute (Balfrin)
+SACCT_CPU_CONTENT = """\
+JobID|JobName|Elapsed|CPUTime|TotalCPU|AllocCPUS|MaxRSS|MaxVMSize|AveRSS|MaxDiskRead|MaxDiskWrite
+462997|anemoi-inference|00:11:14|04:29:36|10:22.937|24|||||
+462997.extern|extern|00:11:14|04:29:36|00:00:00|24|||||
+462997.0|anemoi-inference|00:11:13|04:29:12|10:22.937|24|71661324K|0|71661324K|0|0
+"""
+
+
+def test_parse_sacct_cpu_util(tmp_path):
+    log_file = tmp_path / "slurm_metrics.log"
+    log_file.write_text(SACCT_CPU_CONTENT)
+
+    result = parse_sacct_log(str(log_file))
+
+    # 622.937 s CPU over 674 s x 24 cores
+    assert result["cpu_util_pct"] == pytest.approx(100 * 622.937 / (674 * 24), abs=0.05)
+    assert result["cpu_cores_busy"] == pytest.approx(622.937 / 674, abs=0.005)
+
+
+def test_parse_sacct_without_cpu_fields(tmp_path):
+    log_file = tmp_path / "slurm_metrics.log"
+    log_file.write_text(SACCT_CONTENT)
+
+    result = parse_sacct_log(str(log_file))
+    assert "cpu_util_pct" not in result
+    assert "cpu_cores_busy" not in result
+
+
+@pytest.mark.parametrize(
+    "value, expected",
+    [("10:22.937", 622.937), ("01:02:03", 3723.0), ("1-00:00:01", 86401.0), ("", None)],
+)
+def test_parse_cpu_time(value, expected):
+    from diagnostics import _parse_cpu_time
+
+    assert _parse_cpu_time(value) == (pytest.approx(expected) if expected else None)
