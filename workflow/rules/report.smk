@@ -49,6 +49,12 @@ rule collect_system_metrics:
                 ),
                 "run_id": run_id,
                 "init_time": t.strftime("%Y%m%d%H%M"),
+                "log": str(
+                    (
+                        OUT_ROOT
+                        / f"logs/inference_execute/{run_id}-{t.strftime('%Y%m%d%H%M')}.log"
+                    ).resolve()
+                ),
             }
             for run_id in RUN_CONFIGS
             for t in REFTIMES

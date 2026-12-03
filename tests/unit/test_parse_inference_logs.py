@@ -283,3 +283,56 @@ def test_parse_cpu_time(value, expected):
     from diagnostics import _parse_cpu_time
 
     assert _parse_cpu_time(value) == (pytest.approx(expected) if expected else None)
+
+
+INFERENCE_LOG_CONTENT = """\
+2026-12-03 11:22:38 INFO Loading Checkpoint(/path/inference-last.ckpt): 4 seconds.
+2026-12-03 11:22:46 INFO Temporal downscaling step (2025-03-01 00:00:00): 4 seconds.
+2026-12-03 11:22:50 INFO Post processor: AssignMask(mask=global/cutout_mask)
+2026-12-03 11:23:18 INFO Temporal downscaling step (2025-03-01 06:00:00): 1 second.
+2026-12-03 11:23:48 INFO Forecasting (2025-03-01 12:00:00): 1 minute 2 seconds.
+2026-12-03 11:23:49 INFO Forecasting (2025-03-01 18:00:00): 0.4 seconds.
+2026-12-03 11:23:50 INFO Forecasting (2025-03-02 00:00:00): 50 milliseconds.
+"""
+
+
+def test_parse_inference_log_sums_model_steps(tmp_path):
+    from diagnostics import parse_inference_log
+
+    log_file = tmp_path / "inference.log"
+    log_file.write_text(INFERENCE_LOG_CONTENT)
+
+    result = parse_inference_log(str(log_file))
+
+    # checkpoint loading is not a model step
+    assert result["n_model_steps"] == 5
+    assert result["model_step_s"] == pytest.approx(4 + 1 + 62 + 0.4 + 0.05, abs=0.05)
+
+
+def test_parse_inference_log_missing(tmp_path):
+    from diagnostics import parse_inference_log
+
+    assert parse_inference_log(str(tmp_path / "missing.log")) == {}
+
+
+def test_parse_logs_model_step_share(tmp_path):
+    workdir = tmp_path / "run"
+    workdir.mkdir()
+    (workdir / "slurm_metrics.log").write_text(SACCT_CPU_CONTENT)  # 674 s wall time
+    log_file = tmp_path / "inference.log"
+    log_file.write_text(INFERENCE_LOG_CONTENT)
+
+    records = parse_logs(
+        run_info=[
+            {
+                "workdir": str(workdir),
+                "run_id": "temporal_downscaler-x",
+                "init_time": "202503010000",
+                "log": str(log_file),
+            }
+        ],
+        label_map={},
+        gpu_map={},
+    )
+
+    assert records[0]["model_step_pct"] == pytest.approx(100 * 67.45 / 674, abs=0.05)

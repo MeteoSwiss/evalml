@@ -2,6 +2,7 @@
 
 import logging
 import math
+import re
 from datetime import datetime
 from pathlib import Path
 
@@ -14,6 +15,7 @@ SYSMETRICS_COLS = {
     "max_rss_mb": "Peak CPU Memory (MB)",
     "cpu_util_pct": "Mean CPU Util (%)",
     "cpu_cores_busy": "Mean Busy CPU Cores",
+    "model_step_pct": "Model Step Share of Wall Time (%)",
     "gpu_util_mean": "Mean GPU Util (%)",
     "gpu_util_max": "Peak GPU Util (%)",
     "gpu_mem_used_mean": "Mean GPU Memory (MiB)",
@@ -213,7 +215,54 @@ def parse_gpu_metrics_log(log_path: str, gpu_ids: set[str] | None = None) -> dic
     return result
 
 
-def parse_run_metrics(workdir: str) -> dict:
+_STEP_TIMER_RE = re.compile(
+    r" INFO (?:Forecasting|Temporal downscaling step) \(.*\): (?P<duration>.*)\.$"
+)
+_DURATION_PART_RE = re.compile(
+    r"(?P<value>\d+(?:\.\d+)?) (?P<prefix>milli|micro|nano)?(?P<unit>second|minute|hour|day|week)s?"
+)
+_UNIT_S = {"second": 1, "minute": 60, "hour": 3600, "day": 86400, "week": 604800}
+_PREFIX = {None: 1, "milli": 1e-3, "micro": 1e-6, "nano": 1e-9}
+
+
+def _parse_human_duration(text: str) -> float | None:
+    """Parse anemoi-utils ``seconds_to_human`` output ('1 minute 3 seconds') → seconds."""
+    if text.strip() == "instantaneous":
+        return 0.0
+    parts = list(_DURATION_PART_RE.finditer(text))
+    if not parts:
+        return None
+    return sum(
+        float(m["value"]) * _UNIT_S[m["unit"]] * _PREFIX[m["prefix"]] for m in parts
+    )
+
+
+def parse_inference_log(log_path: str) -> dict:
+    """Sum the model step timers in an anemoi-inference log.
+
+    anemoi-inference times each model step ('Forecasting (...): 2 seconds.',
+    'Temporal downscaling step (...): 1 second.'); everything else (input
+    reading, post-processing, output writing, start-up) is not timed. The
+    timers are truncated to whole seconds above 1 s, so the sum underestimates
+    the model time somewhat.
+    """
+    path = Path(log_path)
+    if not path.exists():
+        return {}
+    total = 0.0
+    n_steps = 0
+    with open(path, errors="replace") as fh:
+        for line in fh:
+            m = _STEP_TIMER_RE.search(line.rstrip())
+            if m and (secs := _parse_human_duration(m["duration"])) is not None:
+                total += secs
+                n_steps += 1
+    if n_steps == 0:
+        return {}
+    return {"model_step_s": round(total, 1), "n_model_steps": n_steps}
+
+
+def parse_run_metrics(workdir: str, log_path: str | None = None) -> dict:
     """Read sacct and GPU metric files from a run's workdir and merge them."""
     wd = Path(workdir)
     result: dict = {}
@@ -224,6 +273,9 @@ def parse_run_metrics(workdir: str) -> dict:
     if gpus_file.exists():
         gpu_ids = {g for g in gpus_file.read_text().strip().split(",") if g} or None
     result.update(parse_gpu_metrics_log(str(wd / "gpu_metrics.log"), gpu_ids))
+
+    if log_path:
+        result.update(parse_inference_log(log_path))
 
     job_id_file = wd / "slurm_job_id"
     if job_id_file.exists():
@@ -262,7 +314,7 @@ def parse_logs(
         model_type = run_id.split("-")[0]
 
         try:
-            raw = parse_run_metrics(workdir)
+            raw = parse_run_metrics(workdir, spec.get("log"))
         except Exception as exc:
             LOG.warning("Failed to parse metrics for %s: %s", workdir, exc)
             continue
@@ -273,6 +325,8 @@ def parse_logs(
 
         wall_s = raw.get("wall_time_s")
         gpu_hours = round(wall_s / 3600 * n_gpu, 4) if wall_s is not None else None
+        if wall_s and raw.get("model_step_s") is not None:
+            raw["model_step_pct"] = round(100 * raw["model_step_s"] / wall_s, 1)
 
         try:
             init_iso = datetime.strptime(init_time_str, "%Y%m%d%H%M").isoformat()
