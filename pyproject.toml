@@ -62,7 +62,8 @@ packages = [
   "src/verification",
   "src/data_input",
   "src/spectra",
-  "src/regrid"
+  "src/regrid",
+  "src/events"
 ]
 
 [tool.uv.sources]
