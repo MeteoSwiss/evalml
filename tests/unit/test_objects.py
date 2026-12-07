@@ -3,10 +3,12 @@ import pandas as pd
 import pytest
 
 from events.objects import (
+    L_BINS,
     compare,
     find_objects,
     matched,
     pair_errors,
+    pair_iou,
     pair_objects,
     scores,
     summarise,
@@ -134,10 +136,13 @@ def test_one_big_model_object_detects_two_cells_leniently_but_pairs_once():
 
     o = obj[obj.role == "obs"]
     assert o["matched"].tolist() == [True, True]  # lenient: both detected
-    assert (o["pair"] >= 0).sum() == 1  # one to one: one hit, one miss
-    s = scores(obj).iloc[0]
+    assert (o["pair_c"] >= 0).sum() == 1  # centroid 1:1: one hit, one miss
+    s = scores(obj, pair_col="pair_c").iloc[0]
     assert (s.hits, s.misses, s.false_alarms) == (1, 1, 0)
     assert s.csi == pytest.approx(0.5) and s.bias == pytest.approx(0.5)
+    # by overlap, a 16-cell cell inside a 224-cell band has IoU 0.07 < 0.1
+    s_iou = scores(obj).iloc[0]
+    assert (s_iou.hits, s_iou.misses, s_iou.false_alarms) == (0, 2, 1)
 
 
 def test_pair_errors_give_model_over_observed_ratios():
@@ -145,7 +150,7 @@ def test_pair_errors_give_model_over_observed_ratios():
     fcst = _field((11, 14, 12, 15), value=30.0)  # 9 cells, 30 mm, close by
 
     obj = compare(obs, fcst, VALID, thresholds=[5.0]).assign(source="m")
-    err = pair_errors(obj, keys=["source"]).iloc[0]
+    err = pair_errors(obj, keys=["source"], pair_col="pair_c").iloc[0]
 
     assert err.ratio_size == pytest.approx(9 / 25)
     assert err.ratio_max == pytest.approx(3.0)
@@ -158,7 +163,56 @@ def test_summarise_one_to_one_columns():
     fcst = _field((8, 16, 8, 36))
     obj = compare(obs, fcst, VALID, thresholds=[5.0]).assign(source="m")
 
-    s = summarise(obj, by=["source"])
+    s = summarise(obj, by=["source"], pair_col="pair_c")
 
     assert s["n_detected"].sum() == 2 and s["n_paired_obs"].sum() == 1
     assert s["n_unpaired_fcst"].sum() == 0
+
+
+def test_iou_pairs_highest_overlap_first_and_stops_at_min_iou():
+    obs = _field((10, 20, 10, 20), (40, 44, 40, 44))  # A (100 cells), B (16)
+    fcst = _field((12, 22, 10, 20), (30, 34, 30, 34))  # P: A shifted by 2; Q: far
+    lab_o, _ = find_objects(obs, VALID, 5.0)
+    lab_f, _ = find_objects(fcst, VALID, 5.0)
+
+    pair_o, pair_f, iou_o = pair_iou(lab_o, lab_f, min_iou=0.1)
+
+    assert pair_o[0] >= 0 and pair_o[0] == pair_f[0]  # A-P: 80 / 120
+    assert iou_o[0] == pytest.approx(80 / 120)
+    assert pair_o[1] == -1 and pair_f[1] == -1  # B and Q do not overlap
+    pair_o, _, _ = pair_iou(lab_o, lab_f, min_iou=0.7)
+    assert (pair_o == -1).all()
+
+
+def test_iou_each_object_used_once():
+    # one model object overlapping two observed ones: only the better pair counts
+    obs = _field((10, 20, 10, 20), (10, 20, 21, 24))  # 100 and 30 cells
+    fcst = _field((10, 20, 10, 23))  # 130 cells: IoU 100/130 and 20/140
+    lab_o, _ = find_objects(obs, VALID, 5.0)
+    lab_f, _ = find_objects(fcst, VALID, 5.0)
+
+    pair_o, pair_f, iou_o = pair_iou(lab_o, lab_f)
+
+    assert pair_o.tolist() == [0, -1] and pair_f.tolist() == [0]
+    assert iou_o[0] == pytest.approx(100 / 130)
+
+
+def test_error_split_rain_is_area_plus_intensity():
+    obs = _field((10, 20, 10, 20), value=10.0)  # 100 cells x 10 mm
+    fcst = _field((10, 18, 10, 20), value=5.0)  # 80 cells x 5 mm, IoU 0.8
+
+    obj = compare(obs, fcst, VALID, thresholds=[1.0]).assign(source="m")
+    err = pair_errors(obj, keys=["source"]).iloc[0]
+
+    assert err.pair_iou == pytest.approx(0.8)
+    assert err.dln_area == pytest.approx(np.log(0.8))
+    assert err.dln_intensity == pytest.approx(np.log(0.5))
+    assert err.dln_rain == pytest.approx(err.dln_area + err.dln_intensity)
+    assert err.obs_L == pytest.approx(10.0)
+
+
+def test_summarise_by_length_scale():
+    obj = compare(_field((10, 20, 10, 20)), _field((10, 20, 10, 20)), VALID, [1.0])
+    s = summarise(obj.assign(source="m"), by=["source"], size_bins=L_BINS, size_col="L")
+    row = s[s["n_obs"] > 0].iloc[0]
+    assert str(row.size_bin) == "[8.0, 16.0)" and row.pod_1to1 == 1.0
