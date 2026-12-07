@@ -2,7 +2,15 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from events.objects import compare, find_objects, matched, summarise
+from events.objects import (
+    compare,
+    find_objects,
+    matched,
+    pair_errors,
+    pair_objects,
+    scores,
+    summarise,
+)
 
 N = 60
 VALID = np.ones((N, N), dtype=bool)
@@ -92,3 +100,65 @@ def test_nan_in_field_is_no_rain(value):
     f[7, 7] = value
     _, tab = find_objects(f, VALID, 5.0)
     assert tab["size"].tolist() == [24]
+
+
+def _centroids(*yx):
+    return pd.DataFrame({"cy": [p[0] for p in yx], "cx": [p[1] for p in yx]})
+
+
+def test_pairing_is_optimal_not_greedy():
+    # Nearest-first would pair B-P (3) and leave A-Q (14): total 17.
+    # The optimal pairing is A-P (5) + B-Q (6) = 11.
+    obs = _centroids((10, 10), (10, 18))  # A, B
+    fcst = _centroids((10, 15), (10, 24))  # P, Q
+
+    pair_o, pair_f, dist_o = pair_objects(obs, fcst, max_dist=20)
+
+    assert pair_o[0] == pair_f[0] and pair_o[1] == pair_f[1]
+    np.testing.assert_allclose(dist_o, [5, 6])
+
+
+def test_pairs_beyond_max_dist_are_dropped():
+    pair_o, pair_f, dist_o = pair_objects(
+        _centroids((10, 10)), _centroids((10, 35)), max_dist=20
+    )
+    assert pair_o.tolist() == [-1] and pair_f.tolist() == [-1]
+    assert np.isnan(dist_o).all()
+
+
+def test_one_big_model_object_detects_two_cells_leniently_but_pairs_once():
+    obs = _field((10, 14, 10, 14), (10, 14, 30, 34))  # two cells 20 apart
+    fcst = _field((8, 16, 8, 36))  # one band over both
+
+    obj = compare(obs, fcst, VALID, thresholds=[5.0], buffer=10, max_dist=20)
+
+    o = obj[obj.role == "obs"]
+    assert o["matched"].tolist() == [True, True]  # lenient: both detected
+    assert (o["pair"] >= 0).sum() == 1  # one to one: one hit, one miss
+    s = scores(obj).iloc[0]
+    assert (s.hits, s.misses, s.false_alarms) == (1, 1, 0)
+    assert s.csi == pytest.approx(0.5) and s.bias == pytest.approx(0.5)
+
+
+def test_pair_errors_give_model_over_observed_ratios():
+    obs = _field((10, 15, 10, 15), value=10.0)  # 25 cells, 10 mm
+    fcst = _field((11, 14, 12, 15), value=30.0)  # 9 cells, 30 mm, close by
+
+    obj = compare(obs, fcst, VALID, thresholds=[5.0]).assign(source="m")
+    err = pair_errors(obj, keys=["source"]).iloc[0]
+
+    assert err.ratio_size == pytest.approx(9 / 25)
+    assert err.ratio_max == pytest.approx(3.0)
+    assert err.ratio_total == pytest.approx(270 / 250)
+    assert err.pair_dist < 2
+
+
+def test_summarise_one_to_one_columns():
+    obs = _field((10, 14, 10, 14), (10, 14, 30, 34))
+    fcst = _field((8, 16, 8, 36))
+    obj = compare(obs, fcst, VALID, thresholds=[5.0]).assign(source="m")
+
+    s = summarise(obj, by=["source"])
+
+    assert s["n_detected"].sum() == 2 and s["n_paired_obs"].sum() == 1
+    assert s["n_unpaired_fcst"].sum() == 0

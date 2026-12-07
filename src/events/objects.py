@@ -6,12 +6,20 @@ CombiPrecip radar grid), so it applies to any model with precipitation output:
 
 1. ``find_objects``: threshold the field, label connected regions (8-connected)
    and drop objects smaller than ``min_size`` cells.
-2. ``compare``: for each threshold, every observed object is "matched"
-   (detected) if a model object lies within ``buffer`` cells of it; every model
-   object is "matched" if an observed object lies within ``buffer`` cells.
-   Unmatched model objects are false alarms: cells where none were observed.
-3. ``summarise``: per size bin, counts of observed and model objects, the
-   detection rate (POD) and the false-alarm ratio (FAR).
+2. ``compare``: for each threshold, two kinds of matching:
+
+   - ``matched`` (lenient): an observed object is detected if any model object
+     lies within ``buffer`` cells of it, and vice versa. One large model object
+     can "detect" several observed ones.
+   - ``pair`` (one to one, as in Ritvanen et al. 2025, GMD): observed and model
+     objects are paired by the Hungarian algorithm on centroid distance; pairs
+     farther apart than ``max_dist`` cells are dropped. ``pair`` is the pair id
+     (the same on both sides), -1 for unpaired objects. Unpaired observed objects
+     are misses, unpaired model objects false alarms.
+3. ``summarise``: per size bin, counts of observed and model objects, detection
+   rate (POD) and false-alarm ratio (FAR), lenient and one to one.
+   ``scores``: one-to-one hits, misses, false alarms, POD, FAR, CSI, BIAS.
+   ``pair_errors``: per pair, model vs observed area, peak, mean and total rain.
 
 Only cells where ``valid`` is True are used (inside the area and covered by the
 radar), for model and truth alike, so both are seen through the same window.
@@ -22,9 +30,12 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 from scipy import ndimage
+from scipy.optimize import linear_sum_assignment
 
 EIGHT_CONNECTED = np.ones((3, 3), dtype=bool)
 DEFAULT_SIZE_BINS = (4, 10, 25, 50, 100, 250, 500, 1000, 2500, np.inf)
+OBJECT_COLUMNS = ["size", "max", "mean", "total", "cy", "cx"]
+FEATURES = ["size", "max", "mean", "total"]
 
 
 def find_objects(
@@ -34,7 +45,8 @@ def find_objects(
 
     Returns the label array (0 = no object; labels renumbered 1..n after
     dropping small objects) and one row per object: ``size`` (cells),
-    ``max`` and ``mean`` of the field, and the centroid ``cy``, ``cx`` (cells).
+    ``max``, ``mean`` and ``total`` (sum over the object's cells, e.g. mm x km2)
+    of the field, and the centroid ``cy``, ``cx`` (cells).
     """
     wet = valid & (np.nan_to_num(field, nan=0.0) >= threshold)
     labels, n = ndimage.label(wet, structure=EIGHT_CONNECTED)
@@ -57,6 +69,7 @@ def find_objects(
             "size": np.bincount(labels.ravel())[1:],
             "max": ndimage.maximum(vals, labels, idx),
             "mean": ndimage.mean(vals, labels, idx),
+            "total": ndimage.sum(vals, labels, idx),
             "cy": centroids[:, 0],
             "cx": centroids[:, 1],
         }
@@ -65,9 +78,7 @@ def find_objects(
 
 
 def _empty_objects() -> pd.DataFrame:
-    return pd.DataFrame(
-        {c: pd.Series(dtype=float) for c in ["size", "max", "mean", "cy", "cx"]}
-    )
+    return pd.DataFrame({c: pd.Series(dtype=float) for c in OBJECT_COLUMNS})
 
 
 def matched(labels: np.ndarray, other: np.ndarray, buffer: float) -> np.ndarray:
@@ -83,6 +94,36 @@ def matched(labels: np.ndarray, other: np.ndarray, buffer: float) -> np.ndarray:
     return hits > 0
 
 
+def pair_objects(
+    obs: pd.DataFrame, fcst: pd.DataFrame, max_dist: float
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """One-to-one pairing of observed and model objects on centroid distance.
+
+    Minimises the summed distance (Hungarian algorithm) and drops pairs farther
+    apart than ``max_dist`` cells. Returns the pair id per observed and per model
+    object (-1 = unpaired) and the centroid distance per observed object (NaN
+    if unpaired).
+    """
+    pair_o = np.full(len(obs), -1)
+    pair_f = np.full(len(fcst), -1)
+    dist_o = np.full(len(obs), np.nan)
+    if len(obs) == 0 or len(fcst) == 0:
+        return pair_o, pair_f, dist_o
+    d = np.hypot(
+        obs["cy"].to_numpy()[:, None] - fcst["cy"].to_numpy()[None, :],
+        obs["cx"].to_numpy()[:, None] - fcst["cx"].to_numpy()[None, :],
+    )
+    # pairs beyond max_dist must not be preferred over leaving objects unpaired
+    cost = np.where(d <= max_dist, d, 1e6)
+    rows, cols = linear_sum_assignment(cost)
+    ok = d[rows, cols] <= max_dist
+    rows, cols = rows[ok], cols[ok]
+    pair_o[rows] = np.arange(len(rows))
+    pair_f[cols] = np.arange(len(rows))
+    dist_o[rows] = d[rows, cols]
+    return pair_o, pair_f, dist_o
+
+
 def compare(
     obs: np.ndarray,
     fcst: np.ndarray,
@@ -90,15 +131,22 @@ def compare(
     thresholds: list[float],
     buffer: float = 10.0,
     min_size: int = 4,
+    max_dist: float = 20.0,
 ) -> pd.DataFrame:
     """Objects of the truth (``role="obs"``) and the model (``role="fcst"``) per
-    threshold, each with ``matched`` (see module docstring)."""
+    threshold, each with ``matched``, ``pair`` and ``pair_dist`` (see module
+    docstring; ``pair_dist`` is in cells and set on both sides of a pair)."""
     parts = []
     for thr in thresholds:
         lab_o, tab_o = find_objects(obs, valid, thr, min_size)
         lab_f, tab_f = find_objects(fcst, valid, thr, min_size)
         tab_o["matched"] = matched(lab_o, lab_f, buffer)
         tab_f["matched"] = matched(lab_f, lab_o, buffer)
+        pair_o, pair_f, dist_o = pair_objects(tab_o, tab_f, max_dist)
+        tab_o["pair"], tab_f["pair"] = pair_o, pair_f
+        tab_o["pair_dist"] = dist_o
+        dist_by_pair = dict(zip(pair_o[pair_o >= 0], dist_o[pair_o >= 0]))
+        tab_f["pair_dist"] = [dist_by_pair.get(p, np.nan) for p in pair_f]
         for role, tab in (("obs", tab_o), ("fcst", tab_f)):
             parts.append(tab.assign(role=role, threshold=thr))
     nonempty = [p for p in parts if not p.empty]  # concat warns on empty frames
@@ -114,21 +162,26 @@ def summarise(
 
     - ``n_obs``, ``n_detected``, ``pod`` = n_detected / n_obs
     - ``n_fcst``, ``n_false_alarm``, ``far`` = n_false_alarm / n_fcst
+    - the same one to one: ``n_paired_obs``, ``pod_1to1``, ``n_unpaired_fcst``,
+      ``far_1to1``
 
     Observed and model objects are binned by their own size.
     """
     by = list(by or [])
     obj = objects.assign(size_bin=pd.cut(objects["size"], list(size_bins), right=False))
     keys = [*by, "size_bin"]
-    o = obj[obj["role"] == "obs"].groupby(keys, observed=False)["matched"]
-    f = obj[obj["role"] == "fcst"].groupby(keys, observed=False)["matched"]
+    obj["paired"] = obj["pair"] >= 0 if "pair" in obj else False
+    o = obj[obj["role"] == "obs"].groupby(keys, observed=False)
+    f = obj[obj["role"] == "fcst"].groupby(keys, observed=False)
     out = (
         pd.DataFrame(
             {
                 "n_obs": o.size(),
-                "n_detected": o.sum(),
+                "n_detected": o["matched"].sum(),
+                "n_paired_obs": o["paired"].sum(),
                 "n_fcst": f.size(),
-                "n_false_alarm": f.size() - f.sum(),
+                "n_false_alarm": f.size() - f["matched"].sum(),
+                "n_unpaired_fcst": f.size() - f["paired"].sum(),
             }
         )
         .fillna(0)
@@ -137,4 +190,57 @@ def summarise(
     with np.errstate(invalid="ignore", divide="ignore"):
         out["pod"] = out["n_detected"] / out["n_obs"].replace(0, np.nan)
         out["far"] = out["n_false_alarm"] / out["n_fcst"].replace(0, np.nan)
+        out["pod_1to1"] = out["n_paired_obs"] / out["n_obs"].replace(0, np.nan)
+        out["far_1to1"] = out["n_unpaired_fcst"] / out["n_fcst"].replace(0, np.nan)
+    return out.reset_index()
+
+
+def scores(objects: pd.DataFrame, by: list[str] | None = None) -> pd.DataFrame:
+    """One-to-one contingency scores over all sizes, per ``by`` group:
+
+    hits (pairs), misses (unpaired observed), false alarms (unpaired model),
+    POD = hits / n_obs, FAR = false alarms / n_fcst,
+    CSI = hits / (hits + misses + false alarms), BIAS = n_fcst / n_obs.
+    """
+    by = list(by or [])
+    obj = objects.assign(
+        n_obs=objects["role"] == "obs",
+        n_fcst=objects["role"] == "fcst",
+        hits=(objects["role"] == "obs") & (objects["pair"] >= 0),
+    )
+    cols = ["n_obs", "n_fcst", "hits"]
+    out = obj.groupby(by)[cols].sum() if by else obj[cols].sum().to_frame().T
+    out = out.astype(int)
+    out["misses"] = out["n_obs"] - out["hits"]
+    out["false_alarms"] = out["n_fcst"] - out["hits"]
+    n_obs, n_fcst = out["n_obs"], out["n_fcst"]
+    with np.errstate(invalid="ignore", divide="ignore"):
+        out["pod"] = out["hits"] / n_obs.replace(0, np.nan)
+        out["far"] = out["false_alarms"] / n_fcst.replace(0, np.nan)
+        out["csi"] = out["hits"] / (n_obs + n_fcst - out["hits"]).replace(0, np.nan)
+        out["bias"] = n_fcst / n_obs.replace(0, np.nan)
+    return out.reset_index() if by else out.reset_index(drop=True)
+
+
+def pair_errors(objects: pd.DataFrame, keys: list[str]) -> pd.DataFrame:
+    """One row per one-to-one pair: observed and model features side by side
+    (``obs_<f>``, ``fcst_<f>`` for f in size, max, mean, total), their ratio
+    ``ratio_<f>`` = model / observed, and ``pair_dist``.
+
+    ``keys`` identify one comparison (e.g. init, window_end, source); the
+    threshold is added automatically.
+    """
+    keys = [*keys, "threshold", "pair"]
+    paired = objects[objects["pair"] >= 0]
+    o = paired[paired["role"] == "obs"].set_index(keys)
+    f = paired[paired["role"] == "fcst"].set_index(keys)
+    out = (
+        o[FEATURES + ["pair_dist"]]
+        .add_prefix("obs_")
+        .join(f[FEATURES].add_prefix("fcst_"), how="inner")
+    )
+    out = out.rename(columns={"obs_pair_dist": "pair_dist"})
+    with np.errstate(invalid="ignore", divide="ignore"):
+        for feat in FEATURES:
+            out[f"ratio_{feat}"] = out[f"fcst_{feat}"] / out[f"obs_{feat}"]
     return out.reset_index()
