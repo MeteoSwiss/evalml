@@ -101,7 +101,8 @@ def compare(
         tab_f["matched"] = matched(lab_f, lab_o, buffer)
         for role, tab in (("obs", tab_o), ("fcst", tab_f)):
             parts.append(tab.assign(role=role, threshold=thr))
-    return pd.concat(parts, ignore_index=True)
+    nonempty = [p for p in parts if not p.empty]  # concat warns on empty frames
+    return pd.concat(nonempty or parts[:1], ignore_index=True)
 
 
 def summarise(
