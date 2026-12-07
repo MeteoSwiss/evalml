@@ -1,0 +1,106 @@
+# yaml-language-server: $schema=../workflow/tools/config.schema.json
+description: |
+  Evaluate skill of the Varda-single-1.1rc1 release candidate (adds cloud cover and skin temperature)
+  against KENDA-CH1 analyses. Initial conditions are read from KENDA-CH1 v2.0, so inits up to 2026-04 work.
+
+config_label: varda-single-1.1rc1
+
+dates:
+  - 2026-01-15T00:00
+  - 2026-03-10T12:00
+
+runs:
+  - temporal_downscaler:
+      checkpoint: https://service.meteoswiss.ch/mlstore#/models/varda-temporal-downscaler-det-sgm/versions/2
+      label: Varda-single-1.1rc1
+      steps: 0/120/1
+      config: resources/inference/configs/sgm-temporal-downscaler-global_trimedge_multi-clouds.yaml
+      inference_resources: # ~150 GB per downscaler: more than 2 per node get OOM-killed
+        cpus_per_task: 64
+        mem_mb_per_cpu: 3000
+        runtime: 60m
+      extra_requirements:
+        - anemoi-datasets==0.5.35
+        - git+https://github.com/ecmwf/anemoi-inference.git@88c1ec13632c570f246cc2580ce324e45f36a03b
+        - git+https://github.com/MeteoSwiss/anemoi-plugins-meteoswiss.git@e5f95f3eb7b8907407faa7ac2e2771c1d7fe5aa4
+      forecaster:
+        checkpoint: https://service.meteoswiss.ch/mlstore#/models/varda-forecaster-det-sgm/versions/2
+        config: resources/inference/configs/sgm-multidataset-forecaster-global-ich1-oper-clouds.yaml
+        steps: 0/120/6
+        extra_requirements:
+          - earthkit-utils<0.2.0
+          - earthkit-data<0.19.0
+          - anemoi-inference==0.11.1
+  - baseline:
+      label: ICON-CH1-CTRL
+      root: /store_new/mch/msopr/osm/ICON-CH1-EPS
+      steps: 0/33/1
+  - baseline:
+      label: ICON-CH2-CTRL
+      root: /store_new/mch/msopr/osm/ICON-CH2-EPS
+      steps: 0/120/1
+
+truth:
+  label: KENDA-CH1
+  root: /store_new/mch/msopr/ml/datasets/mch-ich1-1km-2024-2026-1h-pl13-v2.0.zarr
+
+experiment:
+  params:
+    - T_2M
+    - TD_2M
+    - SP_10M
+    - TOT_PREC1
+    - TOT_PREC6
+    - PMSL
+    - SKT
+    - CLCT
+    - CLCL
+    - CLCM
+    - CLCH
+  stratification:
+    regions:
+      - icon
+    root: /store_new/mch/msopr/ml/regions/Prognoseregionen_LV95_20220517
+  dashboard:
+    stratification:
+      - season
+      - init_hour
+  scoremaps:
+    enabled: false
+
+showcase:
+  params:
+    - T_2M
+    - SP_10M
+    - TOT_PREC1
+    - CLCT
+    - SKT
+  meteograms:
+    enabled: false # need station observations as truth
+  animations:
+    enabled: true
+    frames_per_second: 5
+    domains:
+      - europe
+      - icon-ch
+      - switzerland
+  comparisons:
+    enabled: true
+    baselines: [ICON-CH1-CTRL, ICON-CH2-CTRL]
+    lead_times: [12, 24]
+
+locations:
+  output_root: output/
+
+profile:
+  executor: slurm
+  global_resources:
+    gpus: 16
+  default_resources:
+    slurm_partition: "postproc"
+    cpus_per_task: 1
+    mem_mb_per_cpu: 1800
+    runtime: "1h"
+    gpus: 0
+    slurm_account: s83
+  jobs: 50

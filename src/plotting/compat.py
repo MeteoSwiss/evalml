@@ -81,7 +81,9 @@ def load_state_from_grib(
     if Path(global_file).exists():
         _paramlist_ecmwf = [PARAMS_MAP[p] for p in paramlist]
         ds = load_from_grib_file(global_file, {"parameter.variable": _paramlist_ecmwf})
-        mask = ~np.isnan(ds[_paramlist_ecmwf[0]].values.squeeze())
+        # Global cloud cover is a fraction (IFS convention): convert to percent like the LAM
+        ds = rename_ifs_to_icon(ds, PARAMS_MAP_INV)
+        mask = ~np.isnan(ds[paramlist[0]].values.squeeze())
         global_lons = ds["longitude"].values.flatten()
         if np.max(global_lons) > 180:
             global_lons = ((global_lons + 180) % 360) - 180
@@ -89,18 +91,18 @@ def load_state_from_grib(
         state["latitudes"] = np.concatenate(
             [state["latitudes"], ds["latitude"].values.flatten()[mask]]
         )
-        for param in _paramlist_ecmwf:
+        for param in paramlist:
             if param in ds:
-                state["fields"][PARAMS_MAP_INV[param]] = np.concatenate(
+                state["fields"][param] = np.concatenate(
                     [
-                        state["fields"][PARAMS_MAP_INV[param]],
+                        state["fields"][param],
                         ds[param].values.flatten()[mask],
                     ]
                 )
             else:
-                state["fields"][PARAMS_MAP_INV[param]] = np.concatenate(
+                state["fields"][param] = np.concatenate(
                     [
-                        state["fields"][PARAMS_MAP_INV[param]],
+                        state["fields"][param],
                         np.full(mask.size, np.nan, dtype=float),
                     ]
                 )
