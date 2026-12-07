@@ -454,7 +454,9 @@ def test_derived_param_without_components_is_skipped(caplog):
     assert "Cannot derive TOT_SNOW" in caplog.text
 
 
-def _write_analysis_zarr(path, variables: dict[str, float], n_times=3) -> None:
+def _write_analysis_zarr(
+    path, variables: dict[str, float], n_times=3, metadata: dict | None = None
+) -> None:
     """A tiny anemoi analysis dataset: hourly dates from 2025-11-01, 4 grid cells."""
     n_cells = 4
     data = np.stack(
@@ -471,7 +473,7 @@ def _write_analysis_zarr(path, variables: dict[str, float], n_times=3) -> None:
             "latitudes": ("cell", np.linspace(46.0, 47.0, n_cells)),
             "longitudes": ("cell", np.linspace(7.0, 8.0, n_cells)),
         },
-        attrs={"variables": list(variables)},
+        attrs={"variables": list(variables), "variables_metadata": metadata or {}},
     ).to_zarr(path, consolidated=False)
 
 
@@ -494,3 +496,43 @@ def test_analysis_zarr_skips_unavailable_params_and_masks_cin(tmp_path, caplog):
     assert np.isnan(truth["CIN_MU"]).all()
     assert truth.sizes["time"] == 2
     assert "HZEROCL" in caplog.text and "Cannot derive TOT_SNOW" in caplog.text
+
+
+def test_analysis_tot_prec_prefers_the_1h_field_over_a_6h_tp(tmp_path):
+    """REA-L-CH1 "ifsnames": tp is a 6 h accumulation stored every hour; summing it
+    hourly gave ~6x too much rain. TOT_PREC_1H must be used instead."""
+    root = tmp_path / "realch1-ifsnames.zarr"
+    _write_analysis_zarr(
+        root,
+        {"tp": 0.006, "TOT_PREC_1H": 0.001, "z": 0.0},
+        metadata={
+            "tp": {"period": ["6h", "12h"]},
+            "TOT_PREC_1H": {"period": ["11h", "12h"]},
+        },
+    )
+
+    truth = load_truth_data(root, datetime(2025, 11, 1), [1, 2], ["TOT_PREC1"])
+
+    np.testing.assert_allclose(truth["TOT_PREC1"].values, 1.0)
+
+
+def test_analysis_tot_prec_refuses_a_tp_that_is_not_hourly(tmp_path):
+    root = tmp_path / "ich1-ifsnames.zarr"
+    _write_analysis_zarr(
+        root, {"tp": 0.006, "z": 0.0}, metadata={"tp": {"period": ["6h", "12h"]}}
+    )
+
+    with pytest.raises(ValueError, match="no 1 h accumulation of TOT_PREC"):
+        load_truth_data(root, datetime(2025, 11, 1), [1, 2], ["TOT_PREC1"])
+
+
+def test_analysis_tot_prec_uses_an_hourly_tp(tmp_path):
+    """ERA5 1 h (aifs-ea ... 1h): tp with period [0, 1] is the hourly field."""
+    root = tmp_path / "aifs-ea-1h.zarr"
+    _write_analysis_zarr(
+        root, {"tp": 0.002, "z": 0.0}, metadata={"tp": {"period": [0, 1]}}
+    )
+
+    truth = load_truth_data(root, datetime(2025, 11, 1), [1, 2], ["TOT_PREC1"])
+
+    np.testing.assert_allclose(truth["TOT_PREC1"].values, 2.0)

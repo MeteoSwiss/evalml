@@ -371,6 +371,54 @@ def _try_assign_elevation(ds: xr.Dataset) -> xr.Dataset:
     return ds
 
 
+def _accumulation_hours(period) -> float | None:
+    """Length in hours of an anemoi ``variables_metadata`` accumulation period.
+
+    The period is ``[start, end]``, e.g. ``["6h", "12h"]``, ``["0d", "6h"]`` or
+    ``[0, 1]`` (hours). Returns None if it is missing or cannot be parsed.
+    """
+
+    def hours(x) -> float:
+        if isinstance(x, (int, float)):
+            return float(x)
+        x = str(x).strip()
+        units = {"h": 1.0, "d": 24.0, "m": 1 / 60, "s": 1 / 3600}
+        return float(x[:-1]) * units[x[-1]] if x[-1:] in units else float(x)
+
+    try:
+        start, end = period
+        return hours(end) - hours(start)
+    except (TypeError, ValueError, KeyError):
+        return None
+
+
+def _hourly_accumulation_name(
+    param: str, default: str, variables: list[str], metadata: dict, source: str
+) -> str:
+    """Zarr variable holding the 1 h accumulation of ``param`` (e.g. TOT_PREC).
+
+    Prefers ``<param>_1H``; otherwise ``default`` (e.g. the IFS name ``tp``) if its
+    metadata does not declare a longer period. Some datasets store ``tp`` as a 6 h
+    accumulation at every hour (REA-L-CH1 and ICON-CH1 "ifsnames"): summing it
+    hour by hour would give ~6x too much, so that raises instead.
+    Returns ``default`` if neither is in the dataset (the param is then skipped).
+    """
+    rejected = []
+    for name in dict.fromkeys([f"{param}_1H", default]):
+        if name not in variables:
+            continue
+        hours = _accumulation_hours((metadata.get(name) or {}).get("period"))
+        if hours is None or hours == 1:
+            return name
+        rejected.append(f"{name} ({hours:g} h)")
+    if rejected:
+        raise ValueError(
+            f"{source} has no 1 h accumulation of {param}, only "
+            f"{', '.join(rejected)}; analysis accumulations are summed hourly."
+        )
+    return default
+
+
 def _open_analysis_zarr(root: Path, params: list[str]) -> xr.Dataset:
     """Open an anemoi analysis zarr lazily with variable selection and dataset preparation.
 
@@ -385,6 +433,8 @@ def _open_analysis_zarr(root: Path, params: list[str]) -> xr.Dataset:
     USE_IFS_NAMES = {"-co2-", "-ea-", "ifsnames"}
     is_ifs = any(tag in root.name for tag in USE_IFS_NAMES)
 
+    ds = xr.open_zarr(root, consolidated=False)
+
     if is_ifs:
         zarr_names = {p: _ICON_TO_IFS.get(p, p) for p in params_with_altitude}
     else:
@@ -392,8 +442,15 @@ def _open_analysis_zarr(root: Path, params: list[str]) -> xr.Dataset:
             p: f"{p}_1H" if p in _ACCUMULATABLE_PARAMS else p
             for p in params_with_altitude
         }
-
-    ds = xr.open_zarr(root, consolidated=False)
+    # Accumulations are summed hour by hour below, so they must be 1 h periods.
+    for p in _ACCUMULATABLE_PARAMS & set(params_with_altitude):
+        zarr_names[p] = _hourly_accumulation_name(
+            p,
+            zarr_names[p],
+            ds.attrs["variables"],
+            ds.attrs.get("variables_metadata") or {},
+            root.name,
+        )
     ds = ds.set_index(time="dates")
     ds = ds.assign_coords({"variable": ds.attrs["variables"]})
 
@@ -496,7 +553,8 @@ def _load_analysis_data_from_zarr(
 
     Returns a dataset with 'step' dimension (timedelta from reftime).
     Accumulatable params (e.g. TOT_PREC) are always 1H period-accumulated in
-    analysis zarrs — ICON stores them as TOT_PREC_1H, IFS as tp. Both are
+    analysis zarrs — ICON stores them as TOT_PREC_1H, IFS as tp (a ``tp`` with a
+    longer period is refused by _open_analysis_zarr). Both are
     converted to cumulative-from-start via accumulate_from_hourly so that
     _disaggregated_and_derived_params can disaggregate them uniformly.
 
