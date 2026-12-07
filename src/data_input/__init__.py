@@ -46,6 +46,9 @@ _IFS_TO_ICON = {
     "z": "FIS",
 }
 _ICON_TO_IFS = {v: k for k, v in _IFS_TO_ICON.items()}
+# Variable names in the CombiPrecip radar zarr (mch-radar-mlcast-*). Its static
+# elevation (m) stands in for FIS, from which other analyses derive elevation.
+_RADAR_NAMES = {"TOT_PREC": "precipitation_amount", "FIS": "elevation"}
 # Cloud cover is in percent in ICON/MeteoSwiss data, but a fraction (0-1) in
 # ECMWF data (IFS shortNames in GRIB, aifs-* zarrs). evalml works in percent.
 _CLOUD_PARAMS = {"CLCT", "CLCL", "CLCM", "CLCH"}
@@ -435,7 +438,13 @@ def _open_analysis_zarr(root: Path, params: list[str]) -> xr.Dataset:
 
     ds = xr.open_zarr(root, consolidated=False)
 
-    if is_ifs:
+    # CombiPrecip radar (mch-radar-mlcast-*): 1 h rain in mm ending at the
+    # timestamp, NaN outside radar coverage, and a static elevation in m (no FIS).
+    is_radar = _RADAR_NAMES["TOT_PREC"] in ds.attrs["variables"]
+
+    if is_radar:
+        zarr_names = {p: _RADAR_NAMES.get(p, p) for p in params_with_altitude}
+    elif is_ifs:
         zarr_names = {p: _ICON_TO_IFS.get(p, p) for p in params_with_altitude}
     else:
         zarr_names = {
@@ -491,8 +500,8 @@ def _open_analysis_zarr(root: Path, params: list[str]) -> xr.Dataset:
         .rename({v: k for k, v in zarr_names.items() if v in ds["variable"].values})
     )
 
-    # Unit conversion: m -> mm for TOT_PREC (zarr stores in m)
-    if "TOT_PREC" in ds:
+    # Unit conversion: m -> mm for TOT_PREC (zarr stores in m; the radar in mm)
+    if "TOT_PREC" in ds and not is_radar:
         ds["TOT_PREC"] = ds["TOT_PREC"] * 1000
     # KENDA keeps ICON's missing-value marker for CIN
     ds = _mask_icon_missing_values(ds)
@@ -510,9 +519,9 @@ def _open_analysis_zarr(root: Path, params: list[str]) -> xr.Dataset:
     # Derive elevation from FIS (surface geopotential, m²/s²) and assign as coordinate.
     # FIS is constant in time, so drop the time dimension to get a purely spatial coord.
     if "FIS" in ds:
-        elevation = ekdv.geopotential_height_from_geopotential(
-            ds["FIS"].isel(time=0, drop=True)
-        )
+        elevation = ds["FIS"].isel(time=0, drop=True)
+        if not is_radar:  # the radar's "FIS" is already an elevation in m
+            elevation = ekdv.geopotential_height_from_geopotential(elevation)
         ds = ds.assign_coords(elevation=elevation).drop_vars(["FIS"])
 
     # Drop grid points with undefined (NaN) coordinates. This can occur when
@@ -529,6 +538,9 @@ def _open_analysis_zarr(root: Path, params: list[str]) -> xr.Dataset:
             )
             ds = ds.isel(values=valid)
 
+    # NaN is "no data" (outside radar coverage), not "no rain": keep it NaN when
+    # summing hours instead of counting it as zero.
+    ds.attrs["accumulate_skipna"] = not is_radar
     return ds
 
 
@@ -590,7 +602,9 @@ def _load_analysis_data_from_zarr(
             {"time": "step"}
         )
         for p in accum_params:
-            vars_out[p] = accumulate_from_hourly(ds_hourly[p], steps)
+            vars_out[p] = accumulate_from_hourly(
+                ds_hourly[p], steps, skipna=ds.attrs.get("accumulate_skipna", True)
+            )
 
     return xr.Dataset(vars_out)
 

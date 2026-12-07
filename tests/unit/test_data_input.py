@@ -536,3 +536,25 @@ def test_analysis_tot_prec_uses_an_hourly_tp(tmp_path):
     truth = load_truth_data(root, datetime(2025, 11, 1), [1, 2], ["TOT_PREC1"])
 
     np.testing.assert_allclose(truth["TOT_PREC1"].values, 2.0)
+
+
+def test_radar_zarr_rain_in_mm_elevation_and_nan_outside_coverage(tmp_path):
+    """CombiPrecip (mch-radar-mlcast-*): precipitation_amount is 1 h rain in mm,
+    elevation is in m, and NaN (outside radar coverage) must not become 0 mm."""
+    root = tmp_path / "mch-radar-mlcast-1km-1h.zarr"
+    _write_analysis_zarr(root, {"precipitation_amount": 2.0, "elevation": 500.0})
+    ds = xr.open_zarr(root, consolidated=False)
+    data = ds["data"].values
+    data[:, 0, 0, 0] = np.nan  # cell 0 is outside radar coverage
+    ds["data"][:] = data
+    ds.to_zarr(root, mode="a", consolidated=False)
+
+    truth = load_truth_data(
+        root, datetime(2025, 11, 1), [0, 1, 2], ["TOT_PREC1", "T_2M"]
+    )
+
+    assert set(truth.data_vars) == {"TOT_PREC1"}  # T_2M is skipped
+    rain = truth["TOT_PREC1"].isel(time=slice(1, None))
+    assert np.isnan(rain.isel(values=0)).all()
+    np.testing.assert_allclose(rain.isel(values=slice(1, None)).values, 2.0)
+    np.testing.assert_allclose(truth["elevation"].values, 500.0)
