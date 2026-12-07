@@ -68,6 +68,27 @@ experiment:
   scoremaps:
     enabled: false
 
+showcase:
+  params:
+    - T_2M
+    - SP_10M
+    - TOT_PREC1
+    - CLCT
+    - SKT
+  meteograms:
+    enabled: false # need station observations as truth
+  animations:
+    enabled: true
+    frames_per_second: 5
+    domains:
+      - europe
+      - icon-ch
+      - switzerland
+  comparisons:
+    enabled: true
+    baselines: [ICON-CH1-CTRL, ICON-CH2-CTRL]
+    lead_times: [12, 24]
+
 locations:
   output_root: output/
 
