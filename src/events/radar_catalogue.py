@@ -8,12 +8,15 @@ Two steps, so thresholds can change without re-reading the radar:
    rain, the mean rain and the fraction of the area that is wet.
 2. ``classify``: label each window from that table.
 
-Rules (a first version, see ``classify``):
+Rules (see ``classify``):
 
-- convective: a high local peak (``peak6_mm`` >= 30 mm) while only a small part
-  of the area is wet (``wet_frac`` < ``small_frac``): heavy rain in a few cells.
-- synoptic: a large part of the area is wet (``wet_frac`` >= ``large_frac``),
-  whatever the peak: widespread rain from a large-scale system.
+- convective: a high 6 h peak (``peak6_mm`` >= 30 mm) AND a high hourly peak
+  (``peak1_mm`` >= 20 mm/h), whatever the wet area. Such hourly rates are typical
+  of convection; the area is no criterion because organised storm systems wet a
+  large area too (a first area-based rule labelled the largest summer 2024 storms
+  synoptic or nothing).
+- synoptic: a large part of the area is wet (``wet_frac`` >= 30 %) and the
+  window is not convective: widespread rain from a large-scale system.
 
 Peaks are taken from 3 x 3 km means, not single radar pixels, to damp single-pixel
 artefacts (clutter, hail spikes). Radar timestamps mark the END of their hour, so
@@ -102,18 +105,13 @@ def window_stats(hourly: np.ndarray, area: np.ndarray) -> dict:
 def classify(
     table: pd.DataFrame,
     peak_mm: float = 30.0,
-    small_frac: float = 0.10,
+    peak1_mm: float = 20.0,
     large_frac: float = 0.30,
 ) -> pd.Series:
     """Label windows "convective", "synoptic" or "" (neither, or incomplete)."""
     ok = table["complete"].astype(bool)
-    synoptic = ok & (table["wet_frac"] >= large_frac)
-    convective = (
-        ok
-        & ~synoptic
-        & (table["peak6_mm"] >= peak_mm)
-        & (table["wet_frac"] < small_frac)
-    )
+    convective = ok & (table["peak6_mm"] >= peak_mm) & (table["peak1_mm"] >= peak1_mm)
+    synoptic = ok & ~convective & (table["wet_frac"] >= large_frac)
     labels = pd.Series("", index=table.index)
     labels[synoptic] = "synoptic"
     labels[convective] = "convective"

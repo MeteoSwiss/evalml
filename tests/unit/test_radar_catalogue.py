@@ -14,25 +14,44 @@ def _hours(value=0.0):
 
 def test_local_heavy_cell_is_convective():
     hourly = _hours()
-    hourly[:, 10:15, 10:15] = 8.0  # 48 mm in 6 h over 25 of 1600 cells
+    hourly[2:4, 10:15, 10:15] = 22.0  # 44 mm in 2 h over 25 of 1600 cells
 
     s = window_stats(hourly, AREA)
     label = classify(pd.DataFrame([s]))[0]
 
-    assert s["peak6_mm"] == pytest.approx(48.0)
-    assert s["peak1_mm"] == pytest.approx(8.0)
+    assert s["peak6_mm"] == pytest.approx(44.0)
+    assert s["peak1_mm"] == pytest.approx(22.0)
     assert s["wet_frac"] == pytest.approx(25 / 1600)
     assert label == "convective"
 
 
-def test_widespread_rain_is_synoptic_even_with_a_high_peak():
+def test_widespread_rain_without_intense_hours_is_synoptic():
     hourly = _hours(1.0)  # 6 mm everywhere
-    hourly[:, 5:10, 5:10] = 10.0
+    hourly[:, 5:10, 5:10] = 6.0  # 36 mm in 6 h, but never 20 mm/h
 
     s = window_stats(hourly, AREA)
 
     assert s["wet_frac"] == 1.0
     assert classify(pd.DataFrame([s]))[0] == "synoptic"
+
+
+def test_organised_storm_over_a_large_area_is_convective():
+    hourly = _hours(1.0)  # widespread rain ...
+    hourly[2, 5:10, 5:10] = 30.0  # ... with a 30 mm/h hour inside
+
+    s = window_stats(hourly, AREA)
+
+    assert s["wet_frac"] == 1.0 and s["peak1_mm"] == pytest.approx(30.0)
+    assert classify(pd.DataFrame([s]))[0] == "convective"
+
+
+def test_heavy_but_steady_local_rain_is_not_convective():
+    hourly = _hours()
+    hourly[:, 10:15, 10:15] = 6.0  # 36 mm in 6 h, 6 mm/h, small area
+
+    s = window_stats(hourly, AREA)
+
+    assert classify(pd.DataFrame([s]))[0] == ""
 
 
 def test_single_pixel_spike_is_damped_by_the_box_mean():
