@@ -317,3 +317,128 @@ def pair_errors(
         out["dln_intensity"] = np.log(out["ratio_mean"])
         out["dln_rain"] = np.log(out["ratio_total"])
     return out.reset_index()
+
+
+def obs_ids(objects: pd.DataFrame, keys: list[str]) -> pd.Series:
+    """Number the observed systems of each comparison 0, 1, ... in table order
+    (-1 for model rows). ``keys`` identify one comparison without the source
+    (e.g. init, window_end); the threshold is added. The observed systems are
+    the same for every source (same truth field, same labelling), so
+    (keys, threshold, obs_id) names one observed system across all sources.
+    """
+    obs = objects["role"] == "obs"
+    ids = pd.Series(-1, index=objects.index, dtype=int)
+    group = [*keys, "threshold", "source"]
+    ids[obs] = objects[obs].groupby(group, sort=False).cumcount()
+    return ids
+
+
+def member_agreement(
+    objects: pd.DataFrame, keys: list[str], pair_col: str = "pair"
+) -> pd.DataFrame:
+    """For every observed system and model, how many of the model's sources
+    (ensemble members; the model is the source name before '/') have a
+    one-to-one partner for it. One row per (keys, threshold, obs_id, model)
+    with the system's ``L`` and ``mean`` and ``n_sources``, ``n_hits``,
+    ``frac_hits``.
+    """
+    obs = objects[objects["role"] == "obs"].assign(
+        obs_id=obs_ids(objects, keys),
+        model=lambda d: d["source"].str.split("/").str[0],
+        hit=lambda d: d[pair_col] >= 0,
+    )
+    g = obs.groupby([*keys, "threshold", "obs_id", "model"], sort=False)
+    out = g.agg(
+        L=("L", "first"),
+        L_spread=("L", lambda s: s.max() - s.min()),
+        mean=("mean", "first"),
+        n_sources=("source", "nunique"),
+        n_hits=("hit", "sum"),
+    ).reset_index()
+    if (out["L_spread"] > 1e-9).any():
+        raise ValueError("observed systems differ between sources: ids do not line up")
+    out["frac_hits"] = out["n_hits"] / out["n_sources"]
+    return out.drop(columns="L_spread")
+
+
+def fit_horizon(lead_h, hits, n, group=None) -> dict:
+    """Fit POD(t) = a_g * exp(-t / T) to detection counts at several leads.
+
+    ln POD is linear in the lead with one intercept per ``group`` (e.g. the
+    hour of day of the window, which sets how much convection there is) and
+    one shared slope -1/T: the e-folding time T (hours) is the *horizon* of S.
+    Abramian's scale-aware analysis. Weighted least squares on
+    ln p, p = (hits + 0.5) / (n + 1) (keeps 0 and 1), weight n p / (1 - p)
+    (inverse variance of ln p of a binomial share); the standard errors are
+    scaled up when the scatter exceeds binomial noise.
+
+    Returns dict(T, T_se, slope, slope_se, intercepts {group: a}, n_points).
+    T is inf when detection does not decay (slope >= 0).
+    """
+    t = np.asarray(lead_h, float)
+    h = np.asarray(hits, float)
+    n = np.asarray(n, float)
+    g = np.zeros(len(t), int) if group is None else np.asarray(group)
+    keep = n > 0
+    t, h, n, g = t[keep], h[keep], n[keep], g[keep]
+    levels = list(pd.unique(g))
+    nan = dict(
+        T=np.nan,
+        T_se=np.nan,
+        slope=np.nan,
+        slope_se=np.nan,
+        intercepts={},
+        n_points=int(len(t)),
+    )
+    if len(t) < len(levels) + 2 or len(np.unique(t)) < 2:
+        return nan
+    p = (h + 0.5) / (n + 1)
+    y = np.log(p)
+    w = n * p / (1 - p)
+    X = np.column_stack([(g == lev).astype(float) for lev in levels] + [t])
+    sw = np.sqrt(w)
+    coef, *_ = np.linalg.lstsq(X * sw[:, None], y * sw, rcond=None)
+    resid = y - X @ coef
+    dof = len(t) - X.shape[1]
+    scale = max(1.0, float(np.sum(w * resid**2) / dof)) if dof > 0 else 1.0
+    cov = np.linalg.inv((X * w[:, None]).T @ X) * scale
+    slope, slope_se = coef[-1], float(np.sqrt(cov[-1, -1]))
+    T = -1.0 / slope if slope < 0 else np.inf
+    return dict(
+        T=T,
+        T_se=slope_se / slope**2 if slope < 0 else np.nan,
+        slope=float(slope),
+        slope_se=slope_se,
+        intercepts={lev: float(np.exp(c)) for lev, c in zip(levels, coef[:-1])},
+        n_points=int(len(t)),
+    )
+
+
+def fit_power_law(L, T, T_se=None) -> dict:
+    """Fit T = c * L**alpha in log-log space (weighted by (T / T_se)^2 when the
+    standard errors are given; non-finite or non-positive T are skipped).
+    Returns dict(alpha, alpha_se, c, n_points)."""
+    L, T = np.asarray(L, float), np.asarray(T, float)
+    se = np.ones_like(T) * np.nan if T_se is None else np.asarray(T_se, float)
+    ok = np.isfinite(T) & (T > 0) & np.isfinite(L) & (L > 0)
+    if T_se is not None:
+        ok &= np.isfinite(se) & (se > 0)
+    L, T, se = L[ok], T[ok], se[ok]
+    if len(L) < 2:
+        return dict(alpha=np.nan, alpha_se=np.nan, c=np.nan, n_points=int(len(L)))
+    w = np.ones_like(T) if T_se is None else (T / se) ** 2
+    X = np.column_stack([np.ones_like(L), np.log(L)])
+    sw = np.sqrt(w)
+    coef, *_ = np.linalg.lstsq(X * sw[:, None], np.log(T) * sw, rcond=None)
+    resid = np.log(T) - X @ coef
+    dof = len(L) - 2
+    s2 = float(np.sum(w * resid**2) / dof) if dof > 0 else np.nan
+    if T_se is not None and np.isfinite(s2):
+        s2 = max(1.0, s2)
+    cov = np.linalg.inv((X * w[:, None]).T @ X) * s2
+    return dict(
+        alpha=float(coef[1]),
+        alpha_se=float(np.sqrt(cov[1, 1])),
+        c=float(np.exp(coef[0])),
+        n_points=int(len(L)),
+    )

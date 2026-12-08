@@ -5,8 +5,11 @@ import pytest
 from events.objects import (
     L_BINS,
     compare,
+    fit_horizon,
+    fit_power_law,
     find_objects,
     matched,
+    member_agreement,
     pair_errors,
     pair_iou,
     pair_objects,
@@ -216,3 +219,54 @@ def test_summarise_by_length_scale():
     s = summarise(obj.assign(source="m"), by=["source"], size_bins=L_BINS, size_col="L")
     row = s[s["n_obs"] > 0].iloc[0]
     assert str(row.size_bin) == "[8.0, 16.0)" and row.pod_1to1 == 1.0
+
+
+def test_member_agreement_counts_members_per_observed_system():
+    obs = _field((10, 20, 10, 20), (40, 44, 40, 44))  # A (L 10), B (L 4)
+    hit_a = _field((11, 21, 10, 20))  # overlaps A only
+    hit_both = _field((10, 20, 10, 20), (40, 44, 41, 45))
+    parts = [
+        compare(obs, f, VALID, [5.0]).assign(source=s, init=0)
+        for s, f in [
+            ("ens/001", hit_a),
+            ("ens/002", hit_both),
+            ("ens/003", np.zeros((N, N))),
+            ("det", hit_a),
+        ]
+    ]
+    obj = pd.concat(parts, ignore_index=True)
+
+    agr = member_agreement(obj, keys=["init"]).set_index(["model", "obs_id"])
+
+    assert agr.loc[("ens", 0), "n_hits"] == 2 and agr.loc[("ens", 0), "n_sources"] == 3
+    assert agr.loc[("ens", 1), "n_hits"] == 1
+    assert (
+        agr.loc[("det", 0), "frac_hits"] == 1.0 and agr.loc[("det", 1), "n_hits"] == 0
+    )
+    assert agr.loc[("ens", 0), "L"] == pytest.approx(10.0)
+
+
+def test_fit_horizon_recovers_e_folding_time_with_diurnal_levels():
+    t = np.arange(6, 121, 6)
+    hour = t % 24
+    a = np.where(hour == 18, 0.8, 0.4)  # afternoons detect more
+    p = a * np.exp(-t / 50.0)
+    n = np.full(t.shape, 10**7)
+
+    fit = fit_horizon(t, p * n, n, group=hour)
+
+    assert fit["T"] == pytest.approx(50.0, rel=0.01)
+    assert fit["intercepts"][18] == pytest.approx(0.8, rel=0.02)
+    assert fit["intercepts"][6] == pytest.approx(0.4, rel=0.02)
+
+
+def test_fit_horizon_no_decay_is_infinite():
+    t = np.array([6, 12, 18, 24])
+    fit = fit_horizon(t, [50, 51, 52, 53], [100] * 4)
+    assert np.isinf(fit["T"])
+
+
+def test_fit_power_law():
+    L = np.array([20.0, 40, 80, 160])
+    fit = fit_power_law(L, 0.1 * L**1.8)
+    assert fit["alpha"] == pytest.approx(1.8) and fit["c"] == pytest.approx(0.1)
