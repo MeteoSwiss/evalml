@@ -95,3 +95,8 @@ Experiment YAML files are validated by Pydantic. Key fields:
   variance; contingency scores (FBI, ETS, ...) use counts summed over all forecasts.
 - A scorecard's `baseline` can be a baseline or a forecaster label; a run is not
   scored against itself.
+- Upper-air parameters are named `<VAR>_<hPa>` (`T_850`, `U_500`, `QV_700`, `SP_850`).
+  Points where the level is below ground (truth `PS` < level) are NaN for truth and
+  forecasts and skipped by all scores; `<param>.n_points` holds the number of points
+  per region and lead time (forecast source: points with forecast and truth), averaged
+  over reference times like the other statistics. Use it to filter sparse regions.

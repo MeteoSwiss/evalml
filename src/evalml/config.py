@@ -682,7 +682,11 @@ class ExperimentConfig(BaseModel):
         default=["T_2M", "TD_2M", "SP_10M", "PS", "PMSL", "TOT_PREC6"],
         description=(
             "List of parameters to compute verification metrics for. With INCA truth, "
-            "parameters INCA does not provide are skipped."
+            "parameters INCA does not provide are skipped. Upper-air parameters on "
+            "pressure levels are named <VAR>_<hPa> (T_850, U_500, V_500, QV_700, "
+            "FI_500, SP_850 for wind speed); points where the level is below ground "
+            "in the truth are left out, and <param>.n_points in the results gives "
+            "the number of points scored. ICON baselines provide 500, 700 and 850 hPa."
         ),
     )
     thresholds: Dict[str, Dict[str, List[float]]] = Field(

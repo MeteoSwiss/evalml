@@ -8,10 +8,15 @@ from pathlib import Path
 import pandas as pd
 import xarray as xr
 
-from verification import verify, apply_lapse_rate_correction_inplace  # noqa: E402
+from verification import (  # noqa: E402
+    apply_lapse_rate_correction_inplace,
+    mask_forecast_where_truth_missing,
+    verify,
+)
 from verification.spatial import map_forecast_to_truth  # noqa: E402
 from verification.valid_mask import apply_valid_mask, combine_valid_masks  # noqa: E402
 from data_input import (
+    parse_pressure_level_param,
     parse_steps,
     load_forecast_data,
     load_truth_data,
@@ -123,6 +128,11 @@ def load_aligned_data(args, params: list[str]) -> tuple[xr.Dataset, xr.Dataset]:
     # full (regions × steps × values) array at once.
     fcst = fcst.chunk({"step": 1})
     truth = truth.sel(time=fcst["valid_time"])
+    # The truth of pressure-level params is NaN below ground: leave these points
+    # out of the forecast too.
+    fcst = mask_forecast_where_truth_missing(
+        fcst, truth, [p for p in params if parse_pressure_level_param(p)]
+    )
     LOG.info(
         "Aligned forecast and truth in %s seconds",
         (datetime.now() - now).total_seconds(),

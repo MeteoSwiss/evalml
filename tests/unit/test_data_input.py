@@ -10,15 +10,20 @@ import xarray as xr
 from data_input import (
     accumulate_from_hourly,
     _disaggregate_accum,
+    _collect_icon_archive_files,
     _disaggregated_and_derived_params,
     _ensure_accum_ic,
+    _grib_selections,
+    _rename_ifs_pressure_levels,
     _mask_icon_missing_values,
     compute_derived,
     get_base_params,
     get_grib_load_params,
     get_steps,
     load_truth_data,
+    mask_below_ground,
     parse_aggregated_param,
+    parse_pressure_level_param,
 )
 
 
@@ -494,3 +499,147 @@ def test_analysis_zarr_skips_unavailable_params_and_masks_cin(tmp_path, caplog):
     assert np.isnan(truth["CIN_MU"]).all()
     assert truth.sizes["time"] == 2
     assert "HZEROCL" in caplog.text and "Cannot derive TOT_SNOW" in caplog.text
+
+
+# ---------------------------------------------------------------------------
+# Upper-air parameters on pressure levels
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "param, expected",
+    [
+        ("T_850", ("T", 850)),
+        ("QV_700", ("QV", 700)),
+        ("SP_500", ("SP", 500)),
+        ("FI_1000", ("FI", 1000)),
+        ("T_2M", None),
+        ("TOT_PREC6", None),
+        ("CAPE_ML", None),
+        ("T", None),
+        ("XYZ_850", None),
+    ],
+)
+def test_parse_pressure_level_param(param, expected):
+    assert parse_pressure_level_param(param) == expected
+
+
+def test_expand_derived_on_pressure_level():
+    assert set(get_base_params(["SP_850", "T_500"])) == {"U_850", "V_850", "T_500"}
+    assert set(get_grib_load_params(["SP_850"])) == {"SP_850", "U_850", "V_850"}
+
+
+def test_compute_derived_wind_speed_on_pressure_level():
+    ds = xr.Dataset({"U_850": ("x", [3.0]), "V_850": ("x", [4.0])})
+    assert compute_derived(ds, "SP_850").item() == pytest.approx(5.0)
+
+
+def test_derived_param_on_pressure_level_drops_components():
+    ds = xr.Dataset(
+        {"U_850": _make_cumul([0], [3.0]), "V_850": _make_cumul([0], [4.0])}
+    )
+    result = _disaggregated_and_derived_params(ds, steps=[0], params=["SP_850"])
+    assert set(result.data_vars) == {"SP_850"}
+    assert result["SP_850"].item() == pytest.approx(5.0)
+
+
+def test_grib_selections_select_pressure_levels_per_variable():
+    selections = _grib_selections(["T_2M", "T_850", "T_500", "SP_700"])
+    assert selections[0] == {"parameter.variable": ["T_2M", "2t"]}
+    by_var = {tuple(s["parameter.variable"]): s for s in selections[1:]}
+    assert by_var[("T", "t")]["vertical.level"] == [500, 850]
+    assert by_var[("T", "t")]["vertical.level_type"] == "pressure"
+    assert by_var[("SP",)]["vertical.level"] == [700]
+
+
+def test_rename_ifs_pressure_levels():
+    ds = xr.Dataset(
+        {"t_850": ("x", [1.0]), "q_700": ("x", [1.0]), "T_2M": ("x", [1.0])}
+    )
+    assert set(_rename_ifs_pressure_levels(ds).data_vars) == {"T_850", "QV_700", "T_2M"}
+
+
+def test_mask_below_ground():
+    ds = xr.Dataset(
+        {
+            "T_850": ("x", [280.0, 281.0, 282.0]),
+            "T_500": ("x", [250.0, 251.0, 252.0]),
+            "T_2M": ("x", [290.0, 291.0, 292.0]),
+            "PS": ("x", [95000.0, 85000.0, 80000.0]),
+        }
+    )
+    out = mask_below_ground(ds, ["T_850", "T_500", "T_2M"])
+    np.testing.assert_array_equal(out["T_850"].isnull(), [False, False, True])
+    assert out["T_500"].notnull().all() and out["T_2M"].notnull().all()
+
+
+def test_mask_below_ground_without_ps_warns(caplog):
+    ds = xr.Dataset({"T_850": ("x", [280.0])})
+    with caplog.at_level("WARNING"):
+        out = mask_below_ground(ds, ["T_850"])
+    assert out["T_850"].notnull().all()
+    assert "not masked" in caplog.text
+
+
+def test_analysis_zarr_masks_pressure_levels_below_ground(tmp_path):
+    """Pressure levels below ground (PS < level) are NaN in the truth, incl.
+    params derived from them; PS itself is only returned when requested."""
+    root = tmp_path / "kenda.zarr"
+    ps = np.array([100000.0, 90000.0, 80000.0, 70000.0])
+    _write_analysis_zarr(
+        root,
+        {
+            "T_850": 280.0,
+            "U_850": 3.0,
+            "V_850": 4.0,
+            "T_500": 250.0,
+            "PS": ps,
+            "FIS": 0.0,
+        },
+    )
+
+    truth = load_truth_data(
+        root, datetime(2025, 11, 1), [0, 1], ["T_850", "SP_850", "T_500"]
+    )
+
+    assert set(truth.data_vars) == {"T_850", "SP_850", "T_500"}
+    below_ground = [False, False, True, True]
+    for p in ["T_850", "SP_850"]:
+        np.testing.assert_array_equal(
+            truth[p].isel(time=0).isnull().values, below_ground
+        )
+    assert truth["T_500"].notnull().all()
+
+
+def test_analysis_zarr_with_ifs_names_maps_pressure_levels(tmp_path):
+    root = tmp_path / "aifs-ea-an-test.zarr"
+    _write_analysis_zarr(root, {"t_850": 280.0, "sp": 90000.0, "z": 0.0})
+
+    truth = load_truth_data(root, datetime(2025, 11, 1), [0], ["T_850"])
+
+    assert set(truth.data_vars) == {"T_850"}
+    assert truth["T_850"].notnull().all()
+
+
+def test_collect_icon_archive_files_adds_existing_pressure_level_files(
+    tmp_path, caplog
+):
+    grib_dir = tmp_path / "ICON-CH1-EPS" / "FCST25" / "25031300_123" / "grib"
+    grib_dir.mkdir(parents=True)
+    for name in ["i1eff00000000_000", "i1eff00000000_000p", "i1eff00060000_000"]:
+        (grib_dir / name).touch()
+
+    files = _collect_icon_archive_files(
+        tmp_path / "ICON-CH1-EPS", datetime(2025, 3, 13), [0, 6], pressure_levels=True
+    )
+
+    assert [f.name for f in files] == [
+        "i1eff00000000_000",
+        "i1eff00060000_000",
+        "i1eff00000000_000p",
+    ]
+    assert "1 of 2 pressure-level files missing" in caplog.text
+    surface_only = _collect_icon_archive_files(
+        tmp_path / "ICON-CH1-EPS", datetime(2025, 3, 13), [0, 6]
+    )
+    assert len(surface_only) == 2
