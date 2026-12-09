@@ -4,9 +4,13 @@ from pathlib import Path
 import cartopy.crs as ccrs
 import earthkit.plots as ekp
 import numpy as np
+from matplotlib.colors import ListedColormap
 from matplotlib.tri import Triangulation
 
 State = dict[str, np.ndarray | dict[str, np.ndarray]]
+
+# Colour of missing values (e.g. pressure levels below ground) in field plots.
+MISSING_COLOR = "#ebebeb"
 
 _PROJECTIONS: dict[str, ccrs.Projection] = {
     "platecarree": ccrs.PlateCarree(),
@@ -247,6 +251,10 @@ class StatePlotter:
                     transform=proj,
                     **plot_kwargs,
                 )  # for earthkit.plots to work properly cmap and norm are needed here
+            # tricontourf re-triangulates the finite points and so fills holes
+            # of missing values (e.g. pressure levels below ground) with
+            # interpolated colours: grey out the triangles touching a NaN.
+            self._shade_missing(subplot, triang, finite, proj)
         # TODO: gridlines etc would be nicer to have in the init, but I didn't get
         # them to overlay the plot layer
 
@@ -288,6 +296,30 @@ class StatePlotter:
                 plot_kwargs.pop(key, None)
 
         return style, plot_kwargs
+
+    @staticmethod
+    def _shade_missing(
+        subplot: ekp.Map,
+        triang: Triangulation,
+        finite: np.ndarray,
+        proj: ccrs.Projection,
+    ) -> None:
+        """Draw the triangles with a missing (non-finite) vertex in grey."""
+        missing = ~finite[triang.triangles].all(axis=1)
+        if not missing.any():
+            return
+        # triang holds projected coordinates for orthographic maps, lon/lat else
+        crs = proj if isinstance(proj, ccrs.Orthographic) else ccrs.PlateCarree()
+        subplot.ax.tripcolor(
+            triang.x,
+            triang.y,
+            triang.triangles[missing],
+            facecolors=np.zeros(missing.sum()),
+            cmap=ListedColormap([MISSING_COLOR]),
+            edgecolors="none",
+            transform=crs._as_mpl_transform(subplot.ax),
+            zorder=4,  # above the field, below coastlines and borders
+        )
 
     @contextmanager
     def _temporary_plot_kwargs_override(self, subplot: ekp.Map):
