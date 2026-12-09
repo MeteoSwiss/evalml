@@ -159,23 +159,34 @@ def prepare_forecaster(smk):
 
 # TODO: just pass a dictionary of config overrides to the rule's params
 def _overrides_from_params(smk) -> dict:
-    return {
+    overrides = {
         "checkpoint": str(Path(smk.input.checkpoint).resolve()),
         "date": smk.params.reftime_to_iso,
         "lead_time": smk.params.lead_time,
     }
+    # Ensemble members (rule inference_prepare_forecaster_member): member i runs with
+    # seed i. Single runs keep the seed of their inference config.
+    seed = smk.params.get("seed")
+    if seed is not None:
+        overrides["seed"] = int(seed)
+    return overrides
 
 
 def _get_workdir(smk) -> Path:
     run_id = smk.wildcards.run_id
     init_time = smk.wildcards.init_time
-    return smk.params.output_root / "runs" / run_id / init_time
+    workdir = smk.params.output_root / "runs" / run_id / init_time
+    member = smk.wildcards.get("member")
+    if member is not None:
+        workdir = workdir / f"member_{member}"
+    return workdir
 
 
 def _setup_logger(smk) -> logging.Logger:
     run_id = smk.wildcards.run_id
     init_time = smk.wildcards.init_time
-    logger_name = f"{smk.rule}_{run_id}_{init_time}"
+    member = smk.wildcards.get("member")
+    logger_name = f"{smk.rule}_{run_id}_{init_time}" + (f"_{member}" if member else "")
     LOG = setup_logger(logger_name, log_file=smk.log[0])
     return LOG
 
@@ -196,7 +207,7 @@ def _override_recursive(original: dict, updates: dict) -> dict:
 
 def main(smk):
     """Main function to run the Snakemake workflow."""
-    if smk.rule == "inference_prepare_forecaster":
+    if smk.rule in ("inference_prepare_forecaster", "inference_prepare_forecaster_member"):
         prepare_forecaster(smk)
     elif smk.rule == "inference_prepare_temporal_downscaler":
         prepare_temporal_downscaler(smk)

@@ -197,6 +197,37 @@ rule inference_prepare_forecaster:
         "../scripts/inference_prepare.py"
 
 
+# Ensemble runs (members > 1): one working directory per member, member_<id>, under the
+# initialisation's directory. Member i runs with seed i.
+use rule inference_prepare_forecaster as inference_prepare_forecaster_member with:
+    # Must be repeated: a `with:` block resets localrule to False (Snakemake 9).
+    localrule: True
+    output:
+        config=Path(
+            OUT_ROOT / "data/runs/{run_id}/{init_time}/member_{member}/config.yaml"
+        ),
+        resources=directory(
+            OUT_ROOT / "data/runs/{run_id}/{init_time}/member_{member}/resources"
+        ),
+        grib_out_dir=directory(
+            OUT_ROOT / "data/runs/{run_id}/{init_time}/member_{member}/grib"
+        ),
+        okfile=OUT_ROOT
+        / "logs/inference_prepare_forecaster_member/{run_id}-{init_time}-{member}.ok",
+    log:
+        OUT_ROOT
+        / "logs/inference_prepare_forecaster_member/{run_id}-{init_time}-{member}.log",
+    params:
+        lead_time=lambda wc: get_leadtime(wc),
+        output_root=(OUT_ROOT / "data").resolve(),
+        resources_root=Path("resources/inference").resolve(),
+        holdout_workdir_name=HOLDOUT_WORKDIR_NAME,
+        reftime_to_iso=lambda wc: datetime.strptime(
+            wc.init_time, "%Y%m%d%H%M"
+        ).strftime("%Y-%m-%dT%H:%M"),
+        seed=lambda wc: int(wc.member),
+
+
 def _get_forecaster_run_id(run_id):
     """Get the forecaster run ID from the RUN_CONFIGS."""
     return RUN_CONFIGS[run_id]["forecaster"]["run_id"]
@@ -250,6 +281,14 @@ def _inference_routing_fn(wc):
 
     run_config = RUN_CONFIGS[wc.run_id]
 
+    if run_config["model_type"] == "forecaster" and run_members(wc.run_id) > 1:
+        # ensemble: the members run in inference_execute_member; this job only
+        # finalises the run once all of them are done
+        return [
+            OUT_ROOT
+            / f"logs/inference_execute_member/{wc.run_id}-{wc.init_time}-{member}.ok"
+            for member in member_ids(wc.run_id)
+        ]
     if run_config["model_type"] == "forecaster":
         input_path = f"logs/inference_prepare_forecaster/{wc.run_id}-{wc.init_time}.ok"
     elif run_config["model_type"] == "temporal_downscaler":
@@ -285,6 +324,7 @@ rule inference_execute:
         workdir=lambda wc: (
             OUT_ROOT / f"data/runs/{wc.run_id}/{wc.init_time}"
         ).resolve(),
+        ensemble=lambda wc: run_members(wc.run_id) > 1,
         disable_local_definitions=lambda wc: RUN_CONFIGS[wc.run_id].get(
             "disable_local_eccodes_definitions", False
         ),
@@ -296,6 +336,14 @@ rule inference_execute:
     # fmt: off
     shell:
         """
+        # Ensemble run: all members are done (see inference_execute_member). `grib` points
+        # to member 000, the forecast used by the rest of the workflow.
+        if [ "{params.ensemble}" = "True" ]; then
+            ln -sfn member_000/grib {params.workdir}/grib
+            echo "ensemble run: grib -> member_000/grib" >{log}
+            touch {output.okfile}
+            exit 0
+        fi
         (
             set -euo pipefail
 
@@ -371,3 +419,31 @@ rule inference_execute:
         touch {output.okfile}
         """
 # fmt: on
+
+
+use rule inference_execute as inference_execute_member with:
+    # Must be repeated: a `with:` block resets localrule to False (Snakemake 9).
+    localrule: True
+    input:
+        okfile=OUT_ROOT
+        / "logs/inference_prepare_forecaster_member/{run_id}-{init_time}-{member}.ok",
+        image=lambda wc: OUT_ROOT
+        / f"data/runs/{RUN_CONFIGS[wc.run_id]['env_id']}/venv.squashfs",
+    output:
+        okfile=OUT_ROOT / "logs/inference_execute_member/{run_id}-{init_time}-{member}.ok",
+    log:
+        OUT_ROOT / "logs/inference_execute_member/{run_id}-{init_time}-{member}.log",
+    params:
+        env_path=lambda wc, input: f"{Path(input.image).resolve()}",
+        workdir=lambda wc: (
+            run_init_dir(wc.run_id, wc.init_time) / f"member_{wc.member}"
+        ).resolve(),
+        ensemble=False,
+        disable_local_definitions=lambda wc: RUN_CONFIGS[wc.run_id].get(
+            "disable_local_eccodes_definitions", False
+        ),
+        account_flag=lambda wc: (
+            f"--account={config['profile']['default_resources']['slurm_account']}"
+            if config["profile"]["default_resources"].get("slurm_account")
+            else ""
+        ),

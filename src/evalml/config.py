@@ -113,6 +113,18 @@ class RunConfig(BaseModel):
         False,
         description="If true, the ECCODES_DEFINITION_PATH environment variable will not be set to the COSMO local definitions.",
     )
+    members: int = Field(
+        1,
+        ge=1,
+        description=(
+            "Number of ensemble members to run, for probabilistic (ensemble) models. "
+            "With 1 (default) the run is a single forecast, as without this option. "
+            "With N > 1 the inference runs N times per initialisation, member i with "
+            "seed i, each in data/runs/<run>/<init>/member_<iii>/. The rest of the "
+            "workflow (verification, plots, reports) uses member 000, which "
+            "<init>/grib links to; the other members are not verified. Forecasters only."
+        ),
+    )
     config: Dict[str, Any] | str
 
     model_config = {"extra": "forbid"}
@@ -187,6 +199,19 @@ class TemporalDownscalerConfig(RunConfig):
         None,
         description="Configuration for the forecaster run that this temporal downscaler is based on.",
     )
+
+    @model_validator(mode="after")
+    def _single_member_only(self):
+        if self.members > 1:
+            raise ValueError(
+                "members > 1 is only supported for forecasters, not temporal downscalers."
+            )
+        if self.forecaster is not None and self.forecaster.members > 1:
+            raise ValueError(
+                "The forecaster of a temporal downscaler must have members: 1 (the "
+                "downscaler reads a single forecast)."
+            )
+        return self
 
 
 class BaselineConfig(BaseModel):
