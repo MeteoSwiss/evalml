@@ -513,6 +513,10 @@ def test_analysis_zarr_skips_unavailable_params_and_masks_cin(tmp_path, caplog):
         ("QV_700", ("QV", 700)),
         ("SP_500", ("SP", 500)),
         ("FI_1000", ("FI", 1000)),
+        ("RELHUM_700", ("RELHUM", 700)),
+        ("THETAE_850", ("THETAE", 850)),
+        ("GH_500", ("GH", 500)),
+        ("DD_10M", None),
         ("T_2M", None),
         ("TOT_PREC6", None),
         ("CAPE_ML", None),
@@ -526,7 +530,20 @@ def test_parse_pressure_level_param(param, expected):
 
 def test_expand_derived_on_pressure_level():
     assert set(get_base_params(["SP_850", "T_500"])) == {"U_850", "V_850", "T_500"}
-    assert set(get_grib_load_params(["SP_850"])) == {"SP_850", "U_850", "V_850"}
+    # Pressure-level diagnostics are always derived, never read from GRIB.
+    assert set(get_grib_load_params(["SP_850", "RELHUM_700"])) == {
+        "U_850",
+        "V_850",
+        "T_700",
+        "QV_700",
+    }
+    assert set(get_base_params(["TD_850", "GH_500", "THETAE_850", "DD_500"])) == {
+        "QV_850",
+        "FI_500",
+        "T_850",
+        "U_500",
+        "V_500",
+    }
 
 
 def test_compute_derived_wind_speed_on_pressure_level():
@@ -643,3 +660,60 @@ def test_collect_icon_archive_files_adds_existing_pressure_level_files(
         tmp_path / "ICON-CH1-EPS", datetime(2025, 3, 13), [0, 6]
     )
     assert len(surface_only) == 2
+
+
+def _upper_air_ds(level=850):
+    return xr.Dataset(
+        {
+            f"T_{level}": ("x", [283.15, 263.15]),
+            f"QV_{level}": ("x", [0.008, 0.001]),
+            f"U_{level}": ("x", [0.0, -5.0]),
+            f"V_{level}": ("x", [-10.0, 0.0]),
+            f"FI_{level}": ("x", [9.80665 * 1500.0, 9.80665 * 1400.0]),
+        }
+    )
+
+
+def test_compute_derived_upper_air_diagnostics_match_earthkit():
+    ds = _upper_air_ds(850)
+    t, q, p = ds["T_850"].values, ds["QV_850"].values, 85000.0
+
+    np.testing.assert_allclose(
+        compute_derived(ds, "RELHUM_850"),
+        ekmt.relative_humidity_from_specific_humidity(t, q, p),
+    )
+    np.testing.assert_allclose(
+        compute_derived(ds, "TD_850"), ekmt.dewpoint_from_specific_humidity(q, p)
+    )
+    np.testing.assert_allclose(
+        compute_derived(ds, "THETAE_850"), ekmt.ept_from_specific_humidity(t, q, p)
+    )
+    np.testing.assert_allclose(compute_derived(ds, "GH_850"), [1500.0, 1400.0])
+    # wind from the north (V < 0) → 0 deg, from the east (U < 0) → 90 deg
+    np.testing.assert_allclose(compute_derived(ds, "DD_850"), [0.0, 90.0])
+    assert compute_derived(ds, "RELHUM_850").attrs["parameter"]["units"] == "%"
+
+
+def test_compute_derived_upper_air_uses_level_pressure():
+    """Same T and QV on a higher level (lower pressure) → lower relative humidity."""
+    rh_850 = compute_derived(_upper_air_ds(850), "RELHUM_850")
+    rh_500 = compute_derived(_upper_air_ds(500), "RELHUM_500")
+    assert (rh_500.values < rh_850.values).all()
+
+
+def test_analysis_zarr_derives_upper_air_diagnostics_masked_below_ground(tmp_path):
+    root = tmp_path / "kenda.zarr"
+    ps = np.array([100000.0, 90000.0, 80000.0, 70000.0])
+    _write_analysis_zarr(
+        root, {"T_850": 280.0, "QV_850": 0.005, "FI_850": 14000.0, "PS": ps, "FIS": 0.0}
+    )
+
+    truth = load_truth_data(
+        root, datetime(2025, 11, 1), [0], ["RELHUM_850", "TD_850", "GH_850"]
+    )
+
+    assert set(truth.data_vars) == {"RELHUM_850", "TD_850", "GH_850"}
+    for p in truth.data_vars:
+        np.testing.assert_array_equal(
+            truth[p].isel(time=0).isnull().values, [False, False, True, True]
+        )

@@ -45,7 +45,7 @@ from data_input import (
     open_truth_zarr,
     parse_aggregated_param,
 )
-from verification import CATEGORICAL_PARAMS, CIRCULAR_PARAMS, angular_difference
+from verification import CATEGORICAL_PARAMS, angular_difference, is_circular
 from verification.spatial import map_forecast_to_truth
 
 LOG = logging.getLogger(__name__)
@@ -307,7 +307,7 @@ def main(args: Namespace) -> None:
         fcst_vals = fcst_param.values
         truth_vals = truth_slice.values
         # shape: spatial dims of truth
-        if args.param in CIRCULAR_PARAMS:
+        if is_circular(args.param):
             error = angular_difference(fcst_vals, truth_vals)
         else:
             error = fcst_vals - truth_vals

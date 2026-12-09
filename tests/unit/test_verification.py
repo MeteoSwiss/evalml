@@ -12,6 +12,7 @@ from verification import (
     _compute_statistics,
     apply_lapse_rate_correction_inplace,
     decode_metric,
+    is_circular,
     mask_forecast_where_truth_missing,
     verify,
 )
@@ -622,3 +623,29 @@ def test_mask_forecast_where_truth_missing():
 
     np.testing.assert_array_equal(out["T_850"].isnull(), [False, True, False])
     assert out["T_2M"].notnull().all()
+
+
+@pytest.mark.parametrize(
+    "param, expected",
+    [
+        ("DD_10M", True),
+        ("DD_850", True),
+        ("DD_500", True),
+        ("SP_850", False),
+        ("T_2M", False),
+    ],
+)
+def test_is_circular(param, expected):
+    assert is_circular(param) == expected
+
+
+def test_verify_upper_air_wind_direction_uses_shortest_angular_error():
+    n = 4
+    coords = _station_coords(n)
+    fcst = xr.Dataset({"DD_850": ("values", np.full(n, 355.0))}, coords=coords)
+    obs = xr.Dataset({"DD_850": ("values", np.full(n, 5.0))}, coords=coords)
+
+    result = verify(fcst, obs, "fcst", "obs", regions=_REGION, num_workers=1)
+
+    bias = result["DD_850.BIAS"].sel(region="all", station_group="all", source="fcst")
+    assert bias.item() == pytest.approx(-10.0)

@@ -98,11 +98,23 @@ DERIVED_PARAMS: dict[str, tuple[str, ...]] = {
     "TOT_SNOW": ("SNOW_GSP",),
 }
 
+# Diagnostics on pressure levels: variable → components on the same level.
+# They are always derived (never read from GRIB), so that every source and the
+# truth use the same formulas (earthkit-meteo); e.g. ICON's native RELHUM is over
+# water, the derived one over the mixed phase.
+PRESSURE_LEVEL_DERIVED: dict[str, tuple[str, ...]] = {
+    "SP": ("U", "V"),  # wind speed
+    "DD": ("U", "V"),  # wind direction
+    "RELHUM": ("T", "QV"),  # relative humidity
+    "TD": ("QV",),  # dew point
+    "GH": ("FI",),  # geopotential height
+    "THETAE": ("T", "QV"),  # equivalent potential temperature
+}
 # Upper-air variables on pressure levels. They are named <VAR>_<hPa> (T_850, U_500,
 # QV_700, ...), as earthkit names pressure-level GRIB fields and as anemoi datasets
-# store them. SP_<hPa> (wind speed) is derived from U_<hPa> and V_<hPa>.
+# store them.
 PRESSURE_LEVEL_VARS: frozenset[str] = frozenset(
-    {"T", "U", "V", "QV", "FI", "OMEGA", "RELHUM", "SP"}
+    {"T", "U", "V", "QV", "FI", "OMEGA"} | set(PRESSURE_LEVEL_DERIVED)
 )
 # IFS shortNames of pressure-level variables (GRIB without the COSMO definitions,
 # ERA5/AIFS zarrs: t_850, q_700, z_500, ...).
@@ -134,15 +146,15 @@ def parse_pressure_level_param(param: str) -> tuple[str, int] | None:
 def derived_components(param: str) -> tuple[str, ...] | None:
     """Components of a derived param, or None if the param is not derived.
 
-    Pressure-level params inherit the recipe of their variable on the same
-    level: 'SP_850' → ('U_850', 'V_850').
+    Pressure-level diagnostics use components on the same level
+    (PRESSURE_LEVEL_DERIVED): 'SP_850' → ('U_850', 'V_850').
     """
-    if param in DERIVED_PARAMS:
-        return DERIVED_PARAMS[param]
     pl = parse_pressure_level_param(param)
-    if pl is not None and pl[0] in DERIVED_PARAMS:
-        return tuple(f"{c}_{pl[1]}" for c in DERIVED_PARAMS[pl[0]])
-    return None
+    if pl is not None:
+        if pl[0] in PRESSURE_LEVEL_DERIVED:
+            return tuple(f"{c}_{pl[1]}" for c in PRESSURE_LEVEL_DERIVED[pl[0]])
+        return None
+    return DERIVED_PARAMS.get(param)
 
 
 def _icon_to_ifs_name(param: str) -> str:
@@ -234,6 +246,56 @@ def _apply_elementwise(func: Callable, *args: xr.DataArray) -> xr.DataArray:
     return xr.apply_ufunc(flat, *args, dask="parallelized", output_dtypes=[np.float64])
 
 
+def _compute_pressure_level_derived(
+    ds: xr.Dataset, var: str, level: int
+) -> xr.DataArray:
+    """Diagnostic ``var`` on pressure level ``level`` (hPa) from its components
+    on the same level (PRESSURE_LEVEL_DERIVED)."""
+
+    def comp(name: str) -> xr.DataArray:
+        return ds[f"{name}_{level}"]
+
+    p = float(level) * 100.0  # Pa
+    if var == "SP":
+        da, units, name = (comp("U") ** 2 + comp("V") ** 2) ** 0.5, "m/s", "Wind speed"
+    elif var == "DD":
+        # Meteorological convention: direction the wind blows from, clockwise from North.
+        da = np.mod(np.degrees(np.arctan2(-comp("U"), -comp("V"))), 360.0)
+        units, name = "degrees", "Wind direction"
+    elif var == "RELHUM":
+        # Saturation over the mixed phase (water/ice), as in the IFS.
+        da = _apply_elementwise(
+            lambda t, q: ekmt.relative_humidity_from_specific_humidity(t, q, p),
+            comp("T"),
+            comp("QV"),
+        )
+        units, name = "%", "Relative humidity"
+    elif var == "TD":
+        da = _apply_elementwise(
+            lambda q: ekmt.dewpoint_from_specific_humidity(q, p), comp("QV")
+        )
+        units, name = "K", "Dew point temperature"
+    elif var == "GH":
+        da = ekdv.geopotential_height_from_geopotential(comp("FI"))
+        units, name = "m", "Geopotential height"
+    elif var == "THETAE":
+        da = _apply_elementwise(
+            lambda t, q: ekmt.ept_from_specific_humidity(t, q, p),
+            comp("T"),
+            comp("QV"),
+        )
+        units, name = "K", "Equivalent potential temperature"
+    else:
+        raise ValueError(f"No recipe for derived variable '{var}_{level}'")
+    da = da.copy()  # don't overwrite the attrs of a component
+    da.attrs["parameter"] = {
+        "shortName": f"{var}_{level}",
+        "units": units,
+        "name": f"{name} at {level} hPa",
+    }
+    return da
+
+
 def compute_derived(ds: xr.Dataset, param: str) -> xr.DataArray:
     """Compute a spatial derived variable from its components already in ds.
 
@@ -256,15 +318,8 @@ def compute_derived(ds: xr.Dataset, param: str) -> xr.DataArray:
         }
         return da
     pl = parse_pressure_level_param(param)
-    if pl is not None and pl[0] == "SP":
-        level = pl[1]
-        da = (ds[f"U_{level}"] ** 2 + ds[f"V_{level}"] ** 2) ** 0.5
-        da.attrs["parameter"] = {
-            "shortName": param,
-            "units": "m/s",
-            "name": f"Wind speed at {level} hPa",
-        }
-        return da
+    if pl is not None and pl[0] in PRESSURE_LEVEL_DERIVED:
+        return _compute_pressure_level_derived(ds, *pl)
     if param == "DD_10M":
         # Meteorological convention: direction the wind blows from, clockwise from North.
         da = np.mod(np.degrees(np.arctan2(-ds["U_10M"], -ds["V_10M"])), 360.0)
@@ -337,7 +392,12 @@ def get_grib_load_params(params: list[str]) -> list[str]:
     derived from its components (see _disaggregated_and_derived_params).
     """
     bases = {parse_aggregated_param(p)[0] for p in params}
-    derived = [p for p in bases if derived_components(p) is not None]
+    # Pressure-level diagnostics are always derived (see PRESSURE_LEVEL_DERIVED).
+    derived = [
+        p
+        for p in bases
+        if derived_components(p) is not None and parse_pressure_level_param(p) is None
+    ]
     return list(dict.fromkeys(get_base_params(params) + derived))
 
 

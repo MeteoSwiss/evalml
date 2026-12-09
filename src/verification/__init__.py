@@ -29,6 +29,14 @@ _LAPSE_RATE_PARAMS: dict[str, tuple[float, str]] = {
 
 # Angles in degrees: continuous scores use the shortest angular error.
 CIRCULAR_PARAMS: frozenset[str] = frozenset({"DD_10M"})
+
+
+def is_circular(param: str) -> bool:
+    """Whether a param is an angle in degrees: CIRCULAR_PARAMS, and the wind
+    direction on pressure levels (DD_850, DD_500, ...)."""
+    return param in CIRCULAR_PARAMS or re.fullmatch(r"DD_\d+", param) is not None
+
+
 # Class codes (WMO code table 4.201 for PTYPE): only the contingency tables of
 # the thresholds are meaningful, the continuous scores are NaN.
 CATEGORICAL_PARAMS: frozenset[str] = frozenset({"PTYPE"})
@@ -393,7 +401,7 @@ def _obs_only_statistics(
             prefix=param + ".",
             source=obs_label,
             dim=dim,
-            circular=param in CIRCULAR_PARAMS,
+            circular=is_circular(param),
         )
         obs_stats[f"{param}.n_points"] = _count_points(
             obs_param.notnull(), dim, obs_label
@@ -527,7 +535,7 @@ def verify(
         dimensions. Default is 0.0 to require that competing forecasts are
         evaluated on exactly the same set of observations.
 
-    Parameters in ``CIRCULAR_PARAMS`` (wind direction) are scored on the shortest
+    Circular parameters (wind direction, see ``is_circular``) are scored on the shortest
     angular error. Parameters in ``CATEGORICAL_PARAMS`` (precipitation type) only get
     the contingency tables of their thresholds; their continuous scores are NaN.
 
@@ -615,7 +623,7 @@ def verify(
             source=fcst_label,
             dim=dim,
             thresholds=thresholds,
-            circular=param in CIRCULAR_PARAMS,
+            circular=is_circular(param),
             categorical=param in CATEGORICAL_PARAMS,
         ).where(~too_many_missing)
         fcst_stats = _compute_statistics(
@@ -623,14 +631,14 @@ def verify(
             prefix=param + ".",
             source=fcst_label,
             dim=dim,
-            circular=param in CIRCULAR_PARAMS,
+            circular=is_circular(param),
         ).where(~too_many_missing)
         obs_stats = _compute_statistics(
             obs_param,
             prefix=param + ".",
             source=obs_label,
             dim=dim,
-            circular=param in CIRCULAR_PARAMS,
+            circular=is_circular(param),
         )
         # Number of points behind the scores, per region, station group and lead
         # time: where forecast and truth both have a value (forecast source), and
