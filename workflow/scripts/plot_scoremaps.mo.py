@@ -16,7 +16,11 @@ def _():
 
     from plotting import DOMAINS
     from plotting import StatePlotter
-    from plotting.colormap_defaults import CMAP_DEFAULTS
+    from plotting.colormap_defaults import (
+        CMAP_DEFAULTS,
+        score_map_config,
+        symmetric_bias_map,
+    )
 
     return (
         ArgumentParser,
@@ -27,6 +31,8 @@ def _():
         ekp,
         logging,
         np,
+        score_map_config,
+        symmetric_bias_map,
         xr,
     )
 
@@ -117,9 +123,12 @@ def _(LOG, init_hour, param, score, season, verif_file, xr):
 
 
 @app.cell
-def _(CMAP_DEFAULTS, ekp):
-    def get_style(param, score, units_override=None):
+def _(CMAP_DEFAULTS, ekp, score_map_config, symmetric_bias_map):
+    def get_style(param, score, values, units_override=None):
         """Get style and colormap settings for the plot.
+
+        Returns the plot kwargs and the factor to multiply the scores with
+        (unit conversion, e.g. QV kg/kg -> g/kg).
 
         earthkit-plots >= 1.0 expects ``Style.colors`` to be a list of
         colours; Matplotlib ``Colormap`` objects from CMAP_DEFAULTS are
@@ -127,17 +136,16 @@ def _(CMAP_DEFAULTS, ekp):
         """
         from matplotlib import colors as mcolors
 
-        # Prefer a score-specific colormap; otherwise fall back to the generic
-        # per-parameter score colormap (shared by RMSE/MAE/STDE), and finally to
-        # the parameter's field colormap.
-        score_key = f"{param}.{score}.map"
-        generic_score_key = f"{param}.score.map"
-        if score_key in CMAP_DEFAULTS:
-            cfg = CMAP_DEFAULTS[score_key]
-        elif generic_score_key in CMAP_DEFAULTS:
-            cfg = CMAP_DEFAULTS[generic_score_key]
-        else:
+        # Prefer the score map configured for the parameter or, for upper-air
+        # parameters, its variable (see score_map_config). A bias map without
+        # one gets a diverging scale fitted to the data; other scores fall
+        # back to the parameter's field colormap.
+        cfg = score_map_config(param, score)
+        if cfg is None and score == "BIAS":
+            cfg = symmetric_bias_map(values)
+        elif cfg is None:
             cfg = CMAP_DEFAULTS.get(param, {})
+        scale = cfg.get("scale", 1)
         units = units_override if units_override is not None else cfg.get("units", "")
         levels = cfg.get("bounds", cfg.get("levels", None))
         colors = cfg.get("colors", None)
@@ -152,7 +160,8 @@ def _(CMAP_DEFAULTS, ekp):
                 units=units,
                 colors=colors,
             ),
-        }
+            "units_label": cfg.get("units_label"),
+        }, scale
 
     return (get_style,)
 
@@ -192,7 +201,8 @@ def _(
 
     plot_vals = ds.values.ravel()
 
-    style_kwargs = get_style(param, score)
+    style_kwargs, scale = get_style(param, score, plot_vals)
+    plot_vals = plot_vals * scale
     LOG.info("style_kwargs: %s", style_kwargs)
 
     if np.all(np.isnan(plot_vals)):

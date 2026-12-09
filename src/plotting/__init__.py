@@ -10,8 +10,9 @@ from matplotlib.tri import Triangulation
 
 State = dict[str, np.ndarray | dict[str, np.ndarray]]
 
-# Colour of missing values (e.g. pressure levels below ground) in field plots.
-MISSING_COLOR = "#ebebeb"
+# Colour of missing values (e.g. pressure levels below ground) in field plots:
+# light grey, but darker than the white band around zero of diverging scales.
+MISSING_COLOR = "#cccccc"
 
 _PROJECTIONS: dict[str, ccrs.Projection] = {
     "platecarree": ccrs.PlateCarree(),
@@ -182,6 +183,7 @@ class StatePlotter:
         colorbar: bool = True,
         title: str | None = None,
         gridline_labels: bool = True,
+        units_label: str | None = None,
         **kwargs,
     ):
         """Plot a field on a Map object.
@@ -204,6 +206,9 @@ class StatePlotter:
             between frames (e.g. a rotating globe animation), where the
             labels' varying width would otherwise make the map's position
             shift from frame to frame.
+        units_label : str, optional
+            Units shown on the colorbar as is, instead of the units earthkit-plots
+            formats (which reduces e.g. g/kg to "dimensionless").
         kwargs : dict
             Additional keyword arguments to pass to ax.tripcolor, including cmap,
             vmin, vmax, etc.
@@ -275,7 +280,7 @@ class StatePlotter:
             subplot.gridlines(draw_labels=False)
 
         if colorbar:
-            subplot.legend()
+            subplot.legend(label=None if units_label is None else f"({units_label})")
         if title:
             subplot.title(title)
 
