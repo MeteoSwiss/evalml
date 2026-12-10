@@ -16,7 +16,10 @@ import xarray as xr
 from pyproj import Transformer
 
 from data_input import inca
-from data_input.accumulation import accumulate_from_hourly
+from data_input.accumulation import (
+    accumulate_from_hourly,  # noqa: F401  (re-exported, e.g. for the tests)
+    accumulate_from_period,
+)
 
 LOG = logging.getLogger(__name__)
 
@@ -445,6 +448,49 @@ def _try_assign_elevation(ds: xr.Dataset) -> xr.Dataset:
     return ds
 
 
+# Units of accumulations already in mm (kg m-2 of water); others are taken as m.
+_MM_UNITS = {"kg m-2", "kg m**-2", "kg/m2", "kg m^-2", "mm"}
+
+# Period-accumulated variables of anemoi analysis datasets: {param}_{n}{H|M}.
+_ACCUM_NAME_RE = re.compile(r"(?P<base>[A-Z_]+?)_(?P<n>\d+)(?P<unit>H|M)")
+
+
+def _analysis_accum_name(param: str, variables: list[str]) -> str:
+    """Name of the period-accumulated variable of `param` in an analysis dataset.
+
+    Hourly datasets (KENDA, hourly REA-L-CH1) store e.g. TOT_PREC_1H, the 10-min
+    REA-L-CH1 dataset TOT_PREC_10M. Prefers the shortest period when several are
+    present; falls back to '{param}_1H' (then reported as unavailable) if none is.
+    """
+    matches = []
+    for v in variables:
+        m = _ACCUM_NAME_RE.fullmatch(v)
+        if m and m["base"] == param:
+            matches.append((int(m["n"]) * (60 if m["unit"] == "H" else 1), v))
+    return min(matches)[1] if matches else f"{param}_1H"
+
+
+def _accum_period_minutes(meta: dict, name: str) -> int:
+    """Accumulation period, in minutes, of an analysis variable.
+
+    Read from the anemoi variable metadata ('period': ['0h', '10m']) when present,
+    otherwise from the name suffix (TOT_PREC_10M → 10); hourly by default (tp).
+    """
+    period = meta.get("period")
+    if isinstance(period, list) and len(period) == 2:
+        try:
+            delta = pd.Timedelta(period[1]) - pd.Timedelta(period[0])
+            minutes = int(delta.total_seconds() // 60)
+            if minutes > 0:
+                return minutes
+        except ValueError:
+            pass
+    m = _ACCUM_NAME_RE.fullmatch(name)
+    if m:
+        return int(m["n"]) * (60 if m["unit"] == "H" else 1)
+    return 60
+
+
 def _open_analysis_zarr(root: Path, params: list[str]) -> xr.Dataset:
     """Open an anemoi analysis zarr lazily with variable selection and dataset preparation.
 
@@ -459,17 +505,29 @@ def _open_analysis_zarr(root: Path, params: list[str]) -> xr.Dataset:
     USE_IFS_NAMES = {"-co2-", "-ea-", "ifsnames"}
     is_ifs = any(tag in root.name for tag in USE_IFS_NAMES)
 
+    ds = xr.open_zarr(root, consolidated=False)
+    ds = ds.set_index(time="dates")
+    ds = ds.assign_coords({"variable": ds.attrs["variables"]})
+
     if is_ifs:
         zarr_names = {p: _ICON_TO_IFS.get(p, p) for p in params_with_altitude}
     else:
         zarr_names = {
-            p: f"{p}_1H" if p in _ACCUMULATABLE_PARAMS else p
+            p: (
+                _analysis_accum_name(p, ds.attrs["variables"])
+                if p in _ACCUMULATABLE_PARAMS
+                else p
+            )
             for p in params_with_altitude
         }
-
-    ds = xr.open_zarr(root, consolidated=False)
-    ds = ds.set_index(time="dates")
-    ds = ds.assign_coords({"variable": ds.attrs["variables"]})
+    var_meta = ds.attrs.get("variables_metadata", {})
+    # Accumulation period (minutes) of each accumulatable param: hourly unless the
+    # dataset says otherwise (e.g. TOT_PREC_10M in the 10-min REA-L-CH1 dataset).
+    accum_minutes = {
+        p: _accum_period_minutes(var_meta.get(zarr_names[p], {}), zarr_names[p])
+        for p in params_with_altitude
+        if p in _ACCUMULATABLE_PARAMS
+    }
 
     # Skip params the analysis does not provide (e.g. HZEROCL in KENDA), as for INCA.
     unavailable = [p for p in params if zarr_names[p] not in ds.attrs["variables"]]
@@ -508,9 +566,16 @@ def _open_analysis_zarr(root: Path, params: list[str]) -> xr.Dataset:
         .rename({v: k for k, v in zarr_names.items() if v in ds["variable"].values})
     )
 
-    # Unit conversion: m -> mm for TOT_PREC (zarr stores in m)
-    if "TOT_PREC" in ds:
-        ds["TOT_PREC"] = ds["TOT_PREC"] * 1000
+    # Unit conversion of accumulations to mm: KENDA and the hourly REA-L-CH1 zarrs
+    # store them in m (no units in their metadata); datasets that declare kg m-2
+    # (e.g. the 10-min REA-L-CH1 dataset) are already in mm.
+    for p, minutes in accum_minutes.items():
+        if p not in ds:
+            continue
+        units = var_meta.get(zarr_names[p], {}).get("units")
+        if units not in _MM_UNITS:
+            ds[p] = ds[p] * 1000
+        ds[p] = ds[p].assign_attrs(accumulation_minutes=minutes)
     # KENDA keeps ICON's missing-value marker for CIN
     ds = _mask_icon_missing_values(ds)
 
@@ -565,14 +630,19 @@ def _load_analysis_data_from_zarr(
     steps: list[int],
     params: list[str],
     lazy_ds: xr.Dataset | None = None,
+    step_unit: str = "h",
 ) -> xr.Dataset:
     """Load analysis data from an anemoi-generated Zarr dataset.
 
-    Returns a dataset with 'step' dimension (timedelta from reftime).
-    Accumulatable params (e.g. TOT_PREC) are always 1H period-accumulated in
-    analysis zarrs — ICON stores them as TOT_PREC_1H, IFS as tp. Both are
-    converted to cumulative-from-start via accumulate_from_hourly so that
-    _disaggregated_and_derived_params can disaggregate them uniformly.
+    Returns a dataset with 'step' dimension (timedelta from reftime); ``steps``
+    are counted in ``step_unit`` ('h' or 'm').
+    Accumulatable params (e.g. TOT_PREC) are period-accumulated in analysis
+    zarrs: hourly in KENDA and the hourly REA-L-CH1 datasets (TOT_PREC_1H, or tp
+    with IFS names), every 10 min in the 10-min REA-L-CH1 dataset (TOT_PREC_10M).
+    They are converted to cumulative-from-start via accumulate_from_period so
+    that _disaggregated_and_derived_params can disaggregate them uniformly.
+    Steps that are not a whole number of periods (e.g. +10 min from an hourly
+    dataset) are NaN for them.
 
     Pass a pre-opened ``lazy_ds`` (from ``open_truth_zarr``) to skip
     re-opening the zarr store on every call.
@@ -581,6 +651,7 @@ def _load_analysis_data_from_zarr(
     params = [p for p in params if p in ds]  # unavailable params were skipped
 
     ref_np = np.datetime64(reftime, "ns")
+    step_minutes = STEP_UNITS[step_unit]
     accum_params = [p for p in params if p in _ACCUMULATABLE_PARAMS]
     plain = [p for p in params if p not in accum_params]
 
@@ -588,25 +659,40 @@ def _load_analysis_data_from_zarr(
 
     # Plain params: select at steps and assign step coords
     if plain:
-        plain_times = ref_np + np.asarray(steps, dtype="timedelta64[h]")
+        plain_times = ref_np + np.array([step_td(s, step_unit) for s in steps])
         ds_plain = _select_valid_times(ds[plain], plain_times)
-        step_td = (ds_plain["time"].values - ref_np).astype("timedelta64[ns]")
-        ds_plain = ds_plain.assign_coords(step=("time", step_td)).swap_dims(
+        steps_td = (ds_plain["time"].values - ref_np).astype("timedelta64[ns]")
+        ds_plain = ds_plain.assign_coords(step=("time", steps_td)).swap_dims(
             {"time": "step"}
         )
         vars_out.update({p: ds_plain[p] for p in plain if p in ds_plain})
 
-    # Accum params (renamed to TOT_PREC): load all hourly data, then accumulate
-    if accum_params:
-        max_step = max(steps)
-        hourly_times = ref_np + np.arange(1, max_step + 1, dtype="timedelta64[h]")
-        ds_hourly = _select_valid_times(ds[accum_params], hourly_times)
-        step_td = (ds_hourly["time"].values - ref_np).astype("timedelta64[ns]")
-        ds_hourly = ds_hourly.assign_coords(step=("time", step_td)).swap_dims(
-            {"time": "step"}
+    # Accum params (renamed to TOT_PREC): load every period up to the last step,
+    # then accumulate from the start of the forecast.
+    for p in accum_params:
+        period = int(ds[p].attrs.get("accumulation_minutes", 60))
+        end = max(steps) * step_minutes
+        if end < period:
+            LOG.warning(
+                "%s: lead times up to %d min are shorter than its %d-min "
+                "accumulation period in %s; skipped.",
+                p,
+                end,
+                period,
+                Path(root).name,
+            )
+            continue
+        period_times = ref_np + np.array(
+            [step_td(m, "m") for m in range(period, end + 1, period)],
+            dtype="timedelta64[ns]",
         )
-        for p in accum_params:
-            vars_out[p] = accumulate_from_hourly(ds_hourly[p], steps)
+        da = _select_valid_times(ds[p], period_times)
+        steps_td = (da["time"].values - ref_np).astype("timedelta64[ns]")
+        da = da.assign_coords(step=("time", steps_td)).swap_dims({"time": "step"})
+        # 10-min accumulations derived from GRIB totals have tiny negative values
+        # (packing noise): precipitation cannot be negative.
+        da = da.clip(min=0)
+        vars_out[p] = accumulate_from_period(da, steps, period, step_minutes)
 
     return xr.Dataset(vars_out)
 
@@ -1044,8 +1130,8 @@ def load_truth_data(
     """Load truth data from an analysis (Zarr dataset or INCA archive) or from DWH
     observations via jretrieve.
 
-    ``steps`` are counted in ``step_unit``: hours ('h'), or minutes ('m', DWH
-    station observations only).
+    ``steps`` are counted in ``step_unit``: hours ('h'), or minutes ('m': DWH
+    station observations and anemoi datasets, e.g. the 10-min REA-L-CH1 one).
 
     Handles derived and aggregated params transparently (same contract as
     load_forecast_data): SP_10M is computed from U_10M/V_10M (RELHUM_2M from
@@ -1057,19 +1143,19 @@ def load_truth_data(
     store across multiple reftimes instead of reopening it on every call.
     """
     kind = truth_type(root)
-    if step_unit != "h" and kind != "jretrieve":
+    if step_unit != "h" and kind == "inca":
         raise ValueError(
             f"Lead times in '{step_unit}' are only supported with station truth "
-            f"(jretrievedwh:...), not {kind} ({root})."
+            f"(jretrievedwh:...) or an anemoi dataset (.zarr), not {kind} ({root})."
         )
     if kind == "anemoi_dataset":
         LOG.info("Loading ground truth from an analysis zarr dataset...")
         load_params = get_base_params(params)
-        load_steps = get_steps(steps, params)
+        load_steps = get_steps(steps, params, step_unit)
         ds = _load_analysis_data_from_zarr(
-            root, reftime, load_steps, load_params, lazy_ds=lazy_ds
+            root, reftime, load_steps, load_params, lazy_ds=lazy_ds, step_unit=step_unit
         )
-        truth = _analysis_to_truth(ds, reftime, steps, params)
+        truth = _analysis_to_truth(ds, reftime, steps, params, step_unit)
     elif kind == "jretrieve":
         LOG.info("Loading ground truth from JRetrieve...")
         truth = load_obs_data_from_jretrieve(
@@ -1090,14 +1176,18 @@ def load_truth_data(
 
 
 def _analysis_to_truth(
-    ds: xr.Dataset, reftime: datetime, steps: list[int], params: list[str]
+    ds: xr.Dataset,
+    reftime: datetime,
+    steps: list[int],
+    params: list[str],
+    step_unit: str = "h",
 ) -> xr.Dataset:
     """Turn a gridded analysis with a 'step' dimension into truth data.
 
     Applies disaggregation and derived params, then replaces 'step' by the
-    valid 'time' dimension.
+    valid 'time' dimension. ``steps`` are counted in ``step_unit``.
     """
-    ds = _disaggregated_and_derived_params(ds, steps, params)
+    ds = _disaggregated_and_derived_params(ds, steps, params, step_unit)
     # Restore time dimension: convert step offsets back to valid datetimes.
     # Drop 'step' before returning — it's a non-dim coord indexed by 'time'
     # that conflicts with the 'step' dimension of fcst["valid_time"] when

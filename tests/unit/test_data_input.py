@@ -591,11 +591,12 @@ def test_ten_minute_window_is_nan_for_hourly_steps(caplog):
     assert "TOT_PREC10MIN" in caplog.text
 
 
-def test_minute_steps_refused_for_gridded_truth_and_baselines(tmp_path):
-    """Minute lead times are only supported for ML GRIB output and station truth."""
+def test_minute_steps_refused_for_inca_truth_and_baselines(tmp_path):
+    """Minute lead times are only supported for ML GRIB output, station truth and
+    anemoi dataset truth."""
     with pytest.raises(ValueError, match="station truth"):
         load_truth_data(
-            tmp_path / "kenda.zarr", datetime(2024, 1, 1), [10], ["T_2M"], step_unit="m"
+            tmp_path / "INCA", datetime(2024, 1, 1), [10], ["T_2M"], step_unit="m"
         )
     with pytest.raises(ValueError, match="ML GRIB output"):
         load_forecast_data(
@@ -622,3 +623,130 @@ def test_collect_ml_grib_files_minute_steps(tmp_path):
         "20240101300_1.grib"
     ]
     assert _collect_ml_grib_files(tmp_path, [1], step_unit="m") == []
+
+
+# ---------------------------------------------------------------------------
+# Sub-hourly anemoi dataset truth (10-min REA-L-CH1)
+# ---------------------------------------------------------------------------
+
+
+def _write_timeseries_zarr(
+    path, variables: dict[str, np.ndarray], freq_min: int, metadata=None
+) -> None:
+    """An anemoi dataset on 2 grid cells with dates every `freq_min` from 2024-01-01
+    00:00; each variable is a 1-D series (the same on both cells)."""
+    n_times = len(next(iter(variables.values())))
+    n_cells = 2
+    data = np.stack(
+        [
+            np.repeat(np.asarray(v, dtype=np.float32)[:, None], n_cells, axis=1)
+            for v in variables.values()
+        ],
+        axis=1,
+    )[:, :, None, :]  # (time, variable, ensemble, cell)
+    dates = np.datetime64("2024-01-01T00:00", "ns") + (
+        np.arange(n_times) * freq_min
+    ).astype("timedelta64[m]")
+    attrs = {"variables": list(variables)}
+    if metadata is not None:
+        attrs["variables_metadata"] = metadata
+    xr.Dataset(
+        {
+            "data": (("time", "variable", "ensemble", "cell"), data),
+            "dates": ("time", dates),
+            "latitudes": ("cell", [46.0, 47.0]),
+            "longitudes": ("cell", [7.0, 8.0]),
+        },
+        attrs=attrs,
+    ).to_zarr(path, consolidated=False)
+
+
+def test_ten_minute_dataset_truth(tmp_path):
+    """10-min REA-L-CH1: TOT_PREC_10M in kg m-2 (no m→mm conversion), verified
+    every 10 min; TOT_PREC1 is the sum of the six 10-min slots."""
+    n = 2 * 6 + 1  # 00:00 ... 02:00
+    slots = np.arange(n, dtype=float)  # slot i (ending at i*10 min) holds i mm
+    slots[3] = -0.005  # GRIB packing noise: clipped to 0
+    root = tmp_path / "varda-realch1-10m.zarr"
+    _write_timeseries_zarr(
+        root,
+        {
+            "FIS": np.zeros(n),
+            "TOT_PREC_10M": slots,
+            "T_2M": 270.0 + np.arange(n),
+        },
+        freq_min=10,
+        metadata={
+            "TOT_PREC_10M": {
+                "period": ["0h", "10m"],
+                "process": "accumulation",
+                "units": "kg m-2",
+            }
+        },
+    )
+    steps = list(range(10, 121, 10))
+
+    truth = load_truth_data(
+        root,
+        datetime(2024, 1, 1),
+        steps,
+        ["T_2M", "TOT_PREC10MIN", "TOT_PREC1"],
+        step_unit="m",
+    )
+
+    expected_times = np.datetime64("2024-01-01T00:00", "ns") + np.array(
+        steps, dtype="timedelta64[m]"
+    )
+    np.testing.assert_array_equal(truth["time"].values, expected_times)
+    np.testing.assert_allclose(truth["T_2M"].isel(values=0), 270.0 + np.arange(1, 13))
+    clipped = np.clip(slots, 0, None)
+    np.testing.assert_allclose(truth["TOT_PREC10MIN"].isel(values=0), clipped[1:])
+    hourly = truth["TOT_PREC1"].isel(values=0).values
+    assert np.isnan(hourly[:5]).all()  # window starts before the init
+    np.testing.assert_allclose(hourly[5], clipped[1:7].sum())  # +60 min
+    np.testing.assert_allclose(hourly[11], clipped[7:13].sum())  # +120 min
+
+
+def test_ten_minute_dataset_truth_hourly_steps(tmp_path):
+    """The 10-min dataset also serves hourly lead times: TOT_PREC1 from 6 slots."""
+    n = 2 * 6 + 1
+    root = tmp_path / "varda-realch1-10m.zarr"
+    _write_timeseries_zarr(
+        root,
+        {"FIS": np.zeros(n), "TOT_PREC_10M": np.ones(n), "T_2M": np.arange(n)},
+        freq_min=10,
+        metadata={"TOT_PREC_10M": {"period": ["0h", "10m"], "units": "kg m-2"}},
+    )
+
+    truth = load_truth_data(root, datetime(2024, 1, 1), [1, 2], ["T_2M", "TOT_PREC1"])
+
+    np.testing.assert_allclose(truth["T_2M"].isel(values=0), [6.0, 12.0])
+    np.testing.assert_allclose(truth["TOT_PREC1"].isel(values=0), [6.0, 6.0])
+
+
+def test_hourly_dataset_truth_minute_steps(tmp_path):
+    """KENDA-like hourly zarr (TOT_PREC_1H in m) with 10-min lead times: values at
+    whole hours only, NaN in between."""
+    n = 3  # 00:00, 01:00, 02:00
+    root = tmp_path / "kenda.zarr"
+    _write_timeseries_zarr(
+        root,
+        {
+            "FIS": np.zeros(n),
+            "TOT_PREC_1H": [0.0, 0.002, 0.003],
+            "T_2M": [270.0, 271.0, 272.0],
+        },
+        freq_min=60,
+    )
+    steps = list(range(10, 121, 10))
+
+    truth = load_truth_data(
+        root, datetime(2024, 1, 1), steps, ["T_2M", "TOT_PREC1"], step_unit="m"
+    )
+
+    prec = truth["TOT_PREC1"].isel(values=0).values
+    np.testing.assert_allclose(prec[[5, 11]], [2.0, 3.0])  # m → mm
+    assert np.isnan(np.delete(prec, [5, 11])).all()
+    t2m = truth["T_2M"].isel(values=0).values
+    np.testing.assert_allclose(t2m[[5, 11]], [271.0, 272.0])
+    assert np.isnan(np.delete(t2m, [5, 11])).all()

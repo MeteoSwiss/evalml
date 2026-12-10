@@ -112,7 +112,8 @@ class RunConfig(BaseModel):
             "or '0/33/6' up to 30 h. For sub-hourly output, give all three in "
             "minutes with an 'm' suffix, e.g. '10m/360m/10m' every 10 min up to 6 h "
             "(the GRIB output must then encode steps in minutes, stepUnits: m); "
-            "minute lead times are verified against station observations only."
+            "minute lead times are verified against station observations or an anemoi "
+            "dataset truth with sub-hourly dates (e.g. the 10-min REA-L-CH1 dataset)."
         ),
     )
     extra_requirements: List[str] = Field(
@@ -278,7 +279,8 @@ class TruthConfig(BaseModel):
         ...,
         min_length=1,
         description=(
-            "Truth source: an anemoi '.zarr' analysis (e.g. KENDA), the INCA-CH "
+            "Truth source: an anemoi '.zarr' analysis (e.g. KENDA, or the 10-min "
+            "REA-L-CH1 reanalysis for sub-hourly lead times), the INCA-CH "
             "archive (a path with an 'INCA' directory), or 'jretrievedwh:<selector>' "
             "for DWH station observations."
         ),
