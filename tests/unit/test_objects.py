@@ -270,3 +270,50 @@ def test_fit_power_law():
     L = np.array([20.0, 40, 80, 160])
     fit = fit_power_law(L, 0.1 * L**1.8)
     assert fit["alpha"] == pytest.approx(1.8) and fit["c"] == pytest.approx(0.1)
+
+
+def test_coverage_credits_a_big_model_system_over_two_cells():
+    obs = _field((10, 14, 10, 14), (10, 14, 30, 34))  # two cells, 16 cells each
+    fcst = _field((8, 16, 8, 36))  # one band over both (224 cells)
+
+    obj = compare(obs, fcst, VALID, thresholds=[5.0])
+
+    o, f = obj[obj.role == "obs"], obj[obj.role == "fcst"]
+    assert o["cover"].tolist() == [1.0, 1.0] and o["covered"].all()  # both found
+    assert f["cover"].iloc[0] == pytest.approx(32 / 224)  # band mostly dry in truth
+    assert not f["covered"].iloc[0]  # so it is a false alarm
+    s = scores(obj, hit_col="covered").iloc[0]
+    assert (s.hits, s.misses, s.false_alarms) == (2, 0, 1)
+
+
+def test_coverage_needs_half_of_the_system():
+    obs = _field((10, 20, 10, 20))  # 100 cells
+    fcst_40 = _field((10, 14, 10, 20))  # covers 40 cells
+    fcst_60 = _field((10, 16, 10, 20))  # covers 60 cells
+
+    o40 = compare(obs, fcst_40, VALID, [5.0]).query("role == 'obs'")
+    o60 = compare(obs, fcst_60, VALID, [5.0]).query("role == 'obs'")
+
+    assert o40["cover"].iloc[0] == pytest.approx(0.4) and not o40["covered"].iloc[0]
+    assert o60["cover"].iloc[0] == pytest.approx(0.6) and o60["covered"].iloc[0]
+    assert (
+        compare(obs, fcst_40, VALID, [5.0], min_cover=0.3)
+        .query("role == 'obs'")["covered"]
+        .iloc[0]
+    )
+
+
+def test_coverage_without_model_systems_is_zero():
+    obj = compare(_field((10, 20, 10, 20)), np.zeros((N, N)), VALID, [5.0])
+    assert obj["cover"].tolist() == [0.0] and not obj["covered"].any()
+
+
+def test_summarise_and_agreement_with_coverage():
+    obs = _field((10, 14, 10, 14), (10, 14, 30, 34))
+    fcst = _field((8, 16, 8, 36))
+    obj = compare(obs, fcst, VALID, [5.0]).assign(source="det", init=0)
+
+    s = summarise(obj, hit_col="covered", size_bins=(0, np.inf))
+    assert s["pod"].iloc[0] == 1.0 and s["far"].iloc[0] == 1.0
+    agr = member_agreement(obj, keys=["init"], hit_col="covered")
+    assert agr["n_hits"].tolist() == [1, 1]

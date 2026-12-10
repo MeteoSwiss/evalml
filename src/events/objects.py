@@ -20,8 +20,18 @@ CombiPrecip radar grid), so it applies to any model with precipitation output:
      ``max_dist`` cells dropped; ``pair_dist`` is the distance. Can pair objects
      of very different size.
 
+   - ``cover`` / ``covered`` (by coverage, the default for detection in
+     Level 2): ``cover`` is the share of an object's cells covered by objects
+     of the other side; ``covered`` = cover >= ``min_cover`` (default 0.5). An
+     observed object that is covered is a hit, a model object that is not
+     covered a false alarm. Unlike IoU pairs, one large model object can find
+     several observed ones, and a small observed object inside a large model
+     object counts as found; a large model object over mostly dry truth is
+     still a false alarm.
+
    Pair ids are the same on both sides, -1 for unpaired objects. Unpaired
-   observed objects are misses, unpaired model objects false alarms.
+   observed objects are misses, unpaired model objects false alarms. The pairs
+   are needed for the per-pair errors (``pair_errors``).
 3. ``summarise``: per size bin, counts of observed and model objects, detection
    rate (POD) and false-alarm ratio (FAR), lenient and one to one.
    ``scores``: one-to-one hits, misses, false alarms, POD, FAR, CSI, BIAS.
@@ -109,6 +119,17 @@ def matched(labels: np.ndarray, other: np.ndarray, buffer: float) -> np.ndarray:
     return hits > 0
 
 
+def coverage(labels: np.ndarray, other: np.ndarray) -> np.ndarray:
+    """For each object of ``labels``: the share of its cells where ``other``
+    (a label array or mask of the other side's objects) is set."""
+    n = int(labels.max())
+    if n == 0:
+        return np.zeros(0)
+    size = np.bincount(labels.ravel(), minlength=n + 1)[1:]
+    inside = np.bincount(labels[(other > 0) & (labels > 0)], minlength=n + 1)[1:]
+    return inside / size
+
+
 def pair_objects(
     obs: pd.DataFrame, fcst: pd.DataFrame, max_dist: float
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
@@ -182,17 +203,22 @@ def compare(
     min_size: int = 4,
     max_dist: float = 20.0,
     min_iou: float = 0.1,
+    min_cover: float = 0.5,
 ) -> pd.DataFrame:
     """Objects of the truth (``role="obs"``) and the model (``role="fcst"``) per
-    threshold, each with ``matched``, ``pair`` / ``pair_iou`` (by overlap) and
-    ``pair_c`` / ``pair_dist`` (by centroid distance, in cells); see the module
-    docstring. ``pair_iou`` and ``pair_dist`` are set on both sides of a pair."""
+    threshold, each with ``matched``, ``cover`` / ``covered`` (by coverage),
+    ``pair`` / ``pair_iou`` (by overlap) and ``pair_c`` / ``pair_dist`` (by
+    centroid distance, in cells); see the module docstring. ``pair_iou`` and ``pair_dist`` are set on both sides of a pair."""
     parts = []
     for thr in thresholds:
         lab_o, tab_o = find_objects(obs, valid, thr, min_size)
         lab_f, tab_f = find_objects(fcst, valid, thr, min_size)
         tab_o["matched"] = matched(lab_o, lab_f, buffer)
         tab_f["matched"] = matched(lab_f, lab_o, buffer)
+        tab_o["cover"] = coverage(lab_o, lab_f)
+        tab_f["cover"] = coverage(lab_f, lab_o)
+        tab_o["covered"] = tab_o["cover"] >= min_cover
+        tab_f["covered"] = tab_f["cover"] >= min_cover
         for col, val_col, (p_o, p_f, v_o) in (
             ("pair", "pair_iou", pair_iou(lab_o, lab_f, min_iou)),
             ("pair_c", "pair_dist", pair_objects(tab_o, tab_f, max_dist)),
@@ -212,9 +238,11 @@ def summarise(
     size_bins=DEFAULT_SIZE_BINS,
     size_col: str = "size",
     pair_col: str = "pair",
+    hit_col: str = "matched",
 ) -> pd.DataFrame:
     """Per size bin of ``size_col`` (``size`` or ``L``; and per ``by`` columns,
-    e.g. source and threshold), with one-to-one pairs from ``pair_col``:
+    e.g. source and threshold), with detection from ``hit_col`` (``matched`` or
+    ``covered``) and one-to-one pairs from ``pair_col``:
 
     - ``n_obs``, ``n_detected``, ``pod`` = n_detected / n_obs
     - ``n_fcst``, ``n_false_alarm``, ``far`` = n_false_alarm / n_fcst
@@ -235,10 +263,10 @@ def summarise(
         pd.DataFrame(
             {
                 "n_obs": o.size(),
-                "n_detected": o["matched"].sum(),
+                "n_detected": o[hit_col].sum(),
                 "n_paired_obs": o["paired"].sum(),
                 "n_fcst": f.size(),
-                "n_false_alarm": f.size() - f["matched"].sum(),
+                "n_false_alarm": f.size() - f[hit_col].sum(),
                 "n_unpaired_fcst": f.size() - f["paired"].sum(),
             }
         )
@@ -254,31 +282,41 @@ def summarise(
 
 
 def scores(
-    objects: pd.DataFrame, by: list[str] | None = None, pair_col: str = "pair"
+    objects: pd.DataFrame,
+    by: list[str] | None = None,
+    pair_col: str = "pair",
+    hit_col: str | None = None,
 ) -> pd.DataFrame:
-    """One-to-one contingency scores over all sizes, per ``by`` group, with the
-    pairs from ``pair_col``:
+    """Contingency scores over all sizes, per ``by`` group, with the pairs from
+    ``pair_col``, or with ``hit_col`` (e.g. ``covered``) if given: then hits are
+    the observed objects with ``hit_col`` set and false alarms the model objects
+    without it.
 
     hits (pairs), misses (unpaired observed), false alarms (unpaired model),
     POD = hits / n_obs, FAR = false alarms / n_fcst,
     CSI = hits / (hits + misses + false alarms), BIAS = n_fcst / n_obs.
     """
     by = list(by or [])
-    obj = objects.assign(
-        n_obs=objects["role"] == "obs",
-        n_fcst=objects["role"] == "fcst",
-        hits=(objects["role"] == "obs") & (objects[pair_col] >= 0),
-    )
-    cols = ["n_obs", "n_fcst", "hits"]
+    is_obs, is_fcst = objects["role"] == "obs", objects["role"] == "fcst"
+    if hit_col is None:
+        hit = is_obs & (objects[pair_col] >= 0)
+        good_fcst = is_fcst & (objects[pair_col] >= 0)
+    else:
+        hit = is_obs & objects[hit_col].astype(bool)
+        good_fcst = is_fcst & objects[hit_col].astype(bool)
+    obj = objects.assign(n_obs=is_obs, n_fcst=is_fcst, hits=hit, good_fcst=good_fcst)
+    cols = ["n_obs", "n_fcst", "hits", "good_fcst"]
     out = obj.groupby(by)[cols].sum() if by else obj[cols].sum().to_frame().T
     out = out.astype(int)
     out["misses"] = out["n_obs"] - out["hits"]
-    out["false_alarms"] = out["n_fcst"] - out["hits"]
+    out["false_alarms"] = out["n_fcst"] - out.pop("good_fcst")
     n_obs, n_fcst = out["n_obs"], out["n_fcst"]
     with np.errstate(invalid="ignore", divide="ignore"):
         out["pod"] = out["hits"] / n_obs.replace(0, np.nan)
         out["far"] = out["false_alarms"] / n_fcst.replace(0, np.nan)
-        out["csi"] = out["hits"] / (n_obs + n_fcst - out["hits"]).replace(0, np.nan)
+        out["csi"] = out["hits"] / (
+            out["hits"] + out["misses"] + out["false_alarms"]
+        ).replace(0, np.nan)
         out["bias"] = n_fcst / n_obs.replace(0, np.nan)
     return out.reset_index() if by else out.reset_index(drop=True)
 
@@ -334,18 +372,21 @@ def obs_ids(objects: pd.DataFrame, keys: list[str]) -> pd.Series:
 
 
 def member_agreement(
-    objects: pd.DataFrame, keys: list[str], pair_col: str = "pair"
+    objects: pd.DataFrame,
+    keys: list[str],
+    pair_col: str = "pair",
+    hit_col: str | None = None,
 ) -> pd.DataFrame:
     """For every observed system and model, how many of the model's sources
-    (ensemble members; the model is the source name before '/') have a
-    one-to-one partner for it. One row per (keys, threshold, obs_id, model)
+    (ensemble members; the model is the source name before '/') find it: a
+    one-to-one partner from ``pair_col``, or ``hit_col`` set (e.g. ``covered``). One row per (keys, threshold, obs_id, model)
     with the system's ``L`` and ``mean`` and ``n_sources``, ``n_hits``,
     ``frac_hits``.
     """
     obs = objects[objects["role"] == "obs"].assign(
         obs_id=obs_ids(objects, keys),
         model=lambda d: d["source"].str.split("/").str[0],
-        hit=lambda d: d[pair_col] >= 0,
+        hit=lambda d: d[hit_col].astype(bool) if hit_col else d[pair_col] >= 0,
     )
     g = obs.groupby([*keys, "threshold", "obs_id", "model"], sort=False)
     out = g.agg(
