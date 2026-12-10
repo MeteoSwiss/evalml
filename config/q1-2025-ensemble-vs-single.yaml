@@ -1,0 +1,150 @@
+# yaml-language-server: $schema=../workflow/tools/config.schema.json
+description: |
+  Jan-Mar 2025, the part of the event-analysis window (Jan 2024 - Mar 2025) the models never
+  saw: CRPS ensemble stormy-plateau (10 members) vs the non-fine-tuned deterministic
+  Varda-single (calm-breeze). Every 2nd day at 00 UTC, continuing the 2024 runs
+  (2025-01-02 ... 2025-03-31, 45 dates), 120 h, 6-hourly, same settings as
+  winter2024-ensemble-vs-single.yaml. Needed for Level 2 of ~/evalml-scripts/event_analysis
+  and the Martinho case (20-23 Mar 2025).
+  Difference from the 2024 runs: ERA5 ends 2024-12-31, so the GLOBAL part of the initial state
+  is the operational IFS analysis (resources/inference/metadata/sgm-multidataset-realch1-ifs-patch.yaml).
+  The Swiss part is REA-L-CH1 as before (it ends 2025-03-31).
+  Forecasts only for now:  evalml experiment config/q1-2025-ensemble-vs-single.yaml -- inference_all
+  Run from Linard (slurm_account s83-0 below).
+
+config_label: q1-2025-ensemble-vs-single
+
+dates:
+  - 2025-01-02T00:00
+  - 2025-01-04T00:00
+  - 2025-01-06T00:00
+  - 2025-01-08T00:00
+  - 2025-01-10T00:00
+  - 2025-01-12T00:00
+  - 2025-01-14T00:00
+  - 2025-01-16T00:00
+  - 2025-01-18T00:00
+  - 2025-01-20T00:00
+  - 2025-01-22T00:00
+  - 2025-01-24T00:00
+  - 2025-01-26T00:00
+  - 2025-01-28T00:00
+  - 2025-01-30T00:00
+  - 2025-02-01T00:00
+  - 2025-02-03T00:00
+  - 2025-02-05T00:00
+  - 2025-02-07T00:00
+  - 2025-02-09T00:00
+  - 2025-02-11T00:00
+  - 2025-02-13T00:00
+  - 2025-02-15T00:00
+  - 2025-02-17T00:00
+  - 2025-02-19T00:00
+  - 2025-02-21T00:00
+  - 2025-02-23T00:00
+  - 2025-02-25T00:00
+  - 2025-02-27T00:00
+  - 2025-03-01T00:00
+  - 2025-03-03T00:00
+  - 2025-03-05T00:00
+  - 2025-03-07T00:00
+  - 2025-03-09T00:00
+  - 2025-03-11T00:00
+  - 2025-03-13T00:00
+  - 2025-03-15T00:00
+  - 2025-03-17T00:00
+  - 2025-03-19T00:00
+  - 2025-03-21T00:00
+  - 2025-03-23T00:00
+  - 2025-03-25T00:00
+  - 2025-03-27T00:00
+  - 2025-03-29T00:00
+  - 2025-03-31T00:00
+
+runs:
+  - forecaster:
+      checkpoint: calm-breeze  # registered name, resolved in /store_new/mch/msopr/ml/models
+      label: Varda-single (calm-breeze)
+      steps: 0/120/6
+      config: resources/inference/configs/sgm-multidataset-forecaster-global-realch1-ifs.yaml
+      # Surface variables only (~0.5 GB per forecast instead of 5 GB). Keep z: the
+      # lapse-rate correction reads the orography from it.
+      output_variables: [2t, 2d, 10u, 10v, sp, msl, tp, z]
+      extra_requirements:
+        - anemoi-inference==0.11.1
+  - forecaster:
+      checkpoint: stormy-plateau
+      label: stormy-plateau (10 members)
+      steps: 0/120/6
+      config: resources/inference/configs/sgm-multidataset-forecaster-global-realch1-ifs.yaml
+      ensemble:
+        members: 10
+        seed: 0  # member m runs with seed 0 + m
+      output_variables: [2t, 2d, 10u, 10v, sp, msl, tp, z]
+      extra_requirements:
+        - anemoi-inference==0.11.1
+
+truth:
+  label: SwissMetNet
+  root: jretrievedwh:1,2  # numeric DWH station groups; the name "SwissMetNet" is rejected
+
+experiment:
+  params:
+    - T_2M
+    - SP_10M
+    - TOT_PREC6
+  stratification:
+    regions:
+      - icon
+      - mittelland
+      - jura
+      - alpennordhang
+      - innerealpentaeler  # e.g. Valais (SIO): valley winds
+      - alpensuedseite
+    root: /store_new/mch/msopr/ml/regions/Prognoseregionen_LV95_20220517
+  thresholds:
+    TOT_PREC6:
+      gt: [0.0, 0.1, 5, 10, 20, 50]
+    SP_10M:
+      gt: [2.5, 5.0, 10.0]
+    T_2M:
+      lt: [273.15]
+      gt: [288.15, 298.15]
+  dashboard:
+    stratification:
+      - region
+  scorecards:
+    enabled: true
+    sections:
+      ensemble_vs_single:
+        # CRPS of the ensemble vs the MAE of the deterministic Varda-single.
+        baseline: Varda-single (calm-breeze)
+        lead_times: "6/120/6"
+        stratification: region
+        variables:
+          - "T_2M:CRPS,RMSE"
+          - "SP_10M:CRPS,RMSE"
+          - "TOT_PREC6:CRPS,RMSE,ETS"
+  scoremaps:
+    enabled: false
+  sal:
+    enabled: false
+
+locations:
+  output_root: output/
+
+profile:
+  executor: slurm
+  global_resources:
+    gpus: 16
+  default_resources:
+    slurm_partition: "postproc"
+    cpus_per_task: 1
+    mem_mb_per_cpu: 1800
+    runtime: "1h"
+    gpus: 0
+    # Linard values (inference is run from Linard while queued srun fails on Balfrin).
+    # On Balfrin: slurm_account: s83, slurm_extra: "--exclude=nid[001225-001227,001229-001230]"
+    slurm_account: s83-0
+    slurm_extra: "--exclude=nid[002249-002251,002253-002254]"
+  jobs: 50

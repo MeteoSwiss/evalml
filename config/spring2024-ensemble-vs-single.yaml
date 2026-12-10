@@ -1,0 +1,106 @@
+# yaml-language-server: $schema=../workflow/tools/config.schema.json
+description: |
+  Spring (MAM) 2024: CRPS ensemble stormy-plateau (10 members) vs the non-fine-tuned
+  deterministic Varda-single (calm-breeze), both trained on REA-L-CH1 (until end
+  2023) and started from REA-L-CH1 + ERA5. Every 2nd day at 00 UTC (46 dates),
+  120 h, 6-hourly. Same settings as summer2024-ensemble-vs-single.yaml; part of the
+  2024 (validation year) study of precipitation peaks, see
+  ~/evalml-scripts/precip_peaks/. Keep the member GRIB files: the peak analysis
+  reads them directly.
+  Run on branch feat/ensemble-meteograms (ensemble support).
+  GPU inference: run from Linard while queued srun fails on Balfrin. On Linard set
+  slurm_account: s83-0 and slurm_extra: "--exclude=nid[002249-002251,002253-002254]".
+
+config_label: spring2024-ensemble-vs-single
+
+dates:
+  start: 2024-03-01T00:00
+  end: 2024-05-31T00:00
+  frequency: 48h
+
+runs:
+  - forecaster:
+      checkpoint: calm-breeze  # registered name, resolved in /store_new/mch/msopr/ml/models
+      label: Varda-single (calm-breeze)
+      steps: 0/120/6
+      config: resources/inference/configs/sgm-multidataset-forecaster-global-realch1.yaml
+      # Surface variables only (~0.5 GB per forecast instead of 5 GB). Keep z: the
+      # lapse-rate correction reads the orography from it.
+      output_variables: [2t, 2d, 10u, 10v, sp, msl, tp, z]
+      extra_requirements:
+        - anemoi-inference==0.11.1
+  - forecaster:
+      checkpoint: stormy-plateau
+      label: stormy-plateau (10 members)
+      steps: 0/120/6
+      config: resources/inference/configs/sgm-multidataset-forecaster-global-realch1.yaml
+      ensemble:
+        members: 10
+        seed: 0  # member m runs with seed 0 + m
+      output_variables: [2t, 2d, 10u, 10v, sp, msl, tp, z]
+      extra_requirements:
+        - anemoi-inference==0.11.1
+
+truth:
+  label: SwissMetNet
+  root: jretrievedwh:1,2  # numeric DWH station groups; the name "SwissMetNet" is rejected
+
+experiment:
+  params:
+    - T_2M
+    - SP_10M
+    - TOT_PREC6
+  stratification:
+    regions:
+      - icon
+      - mittelland
+      - jura
+      - alpennordhang
+      - innerealpentaeler  # e.g. Valais (SIO): valley winds
+      - alpensuedseite
+    root: /store_new/mch/msopr/ml/regions/Prognoseregionen_LV95_20220517
+  thresholds:
+    TOT_PREC6:
+      gt: [0.0, 0.1, 5, 10, 20, 50]
+    SP_10M:
+      gt: [2.5, 5.0, 10.0]
+    T_2M:
+      lt: [273.15]
+      gt: [288.15, 298.15]
+  dashboard:
+    stratification:
+      - region
+  scorecards:
+    enabled: true
+    sections:
+      ensemble_vs_single:
+        # CRPS of the ensemble vs the MAE of the deterministic Varda-single.
+        baseline: Varda-single (calm-breeze)
+        lead_times: "6/120/6"
+        stratification: region
+        variables:
+          - "T_2M:CRPS,RMSE"
+          - "SP_10M:CRPS,RMSE"
+          - "TOT_PREC6:CRPS,RMSE,ETS"
+  scoremaps:
+    enabled: false
+  sal:
+    enabled: false
+
+locations:
+  output_root: output/
+
+profile:
+  executor: slurm
+  global_resources:
+    gpus: 16
+  default_resources:
+    slurm_partition: "postproc"
+    cpus_per_task: 1
+    mem_mb_per_cpu: 1800
+    runtime: "1h"
+    gpus: 0
+    slurm_account: s83
+    # keep off the first postproc nodes in SLURM's fill order (Balfrin, checked 2026-12-03)
+    slurm_extra: "--exclude=nid[001225-001227,001229-001230]"
+  jobs: 50
