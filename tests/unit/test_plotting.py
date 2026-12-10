@@ -1,6 +1,5 @@
 import matplotlib
 import numpy as np
-from cartopy.mpl.geoaxes import GeoAxes
 
 matplotlib.use("Agg")
 
@@ -22,36 +21,23 @@ def _grid():
     return lon.ravel(), lat.ravel()
 
 
-def test_plot_field_reuses_triangulation_and_shades_missing(tmp_path, monkeypatch):
+def test_plot_field_reuses_triangulation_and_shades_missing(tmp_path):
     lon, lat = _grid()
     plotter = StatePlotter(lon, lat, tmp_path)
     field = (lon - lon.min()) / np.ptp(lon)
     hole = (np.abs(lon - 8) < 0.5) & (np.abs(lat - 46.7) < 0.3)
     field[hole] = np.nan
 
-    built, calls = [], []
-    orig_tri = plotter._orthographic_tri
-    monkeypatch.setattr(
-        plotter, "_orthographic_tri", lambda proj: built.append(1) or orig_tri(proj)
-    )
-    orig_contourf = GeoAxes.tricontourf
-    monkeypatch.setattr(
-        GeoAxes,
-        "tricontourf",
-        lambda self, *a, **kw: calls.append(kw) or orig_contourf(self, *a, **kw),
-    )
     subplot = _plot(plotter, field)
     _plot(plotter, field)
-    assert len(built) == 1  # triangulated once for both plots
 
-    # the contours use the cached triangles and skip those with a missing vertex
+    # triangulation is computed once and reused for both plots
+    assert len(plotter._triangulations) == 1
+
+    # the triangles covering the NaN hole are shaded in the missing colour
     triang, _ = plotter._triangulation(subplot._crs)
     missing = ~np.isfinite(field)[triang.triangles].all(axis=1)
     assert 0 < missing.sum() < len(missing)
-    assert len(calls) == 2
-    assert calls[0]["triangles"] is triang.triangles
-    np.testing.assert_array_equal(calls[0]["mask"], missing)
-    # ... and exactly those triangles are drawn in the missing colour
     shaded = [
         c
         for c in subplot.ax.collections

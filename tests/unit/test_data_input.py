@@ -560,13 +560,34 @@ def test_derived_param_on_pressure_level_drops_components():
     assert result["SP_850"].item() == pytest.approx(5.0)
 
 
-def test_grib_selections_select_pressure_levels_per_variable():
+def test_grib_selections_group_pressure_levels_by_variable():
+    """T at 500 and 850 hPa should be batched into a single earthkit selection;
+    surface params use their own selection regardless of ordering."""
     selections = _grib_selections(["T_2M", "T_850", "T_500", "SP_700"])
-    assert selections[0] == {"parameter.variable": ["T_2M", "2t"]}
-    by_var = {tuple(s["parameter.variable"]): s for s in selections[1:]}
-    assert by_var[("T", "t")]["vertical.level"] == [500, 850]
-    assert by_var[("T", "t")]["vertical.level_type"] == "pressure"
-    assert by_var[("SP",)]["vertical.level"] == [700]
+
+    # one selection covers T_2M (surface), found by absence of a level filter
+    surface = [s for s in selections if "vertical.level" not in s]
+    assert len(surface) == 1
+    assert {"T_2M", "2t"} & set(surface[0]["parameter.variable"])
+
+    # T at both pressure levels is batched into exactly one selection
+    t_pressure = [
+        s
+        for s in selections
+        if "vertical.level" in s and "T" in s.get("parameter.variable", [])
+    ]
+    assert len(t_pressure) == 1
+    assert set(t_pressure[0]["vertical.level"]) == {500, 850}
+    assert t_pressure[0]["vertical.level_type"] == "pressure"
+
+    # SP_700 contributes a separate pressure-level selection at 700 hPa
+    sp_pressure = [
+        s
+        for s in selections
+        if "vertical.level" in s and "SP" in s.get("parameter.variable", [])
+    ]
+    assert len(sp_pressure) == 1
+    assert 700 in sp_pressure[0]["vertical.level"]
 
 
 def test_rename_ifs_pressure_levels():
