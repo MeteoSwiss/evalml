@@ -57,6 +57,15 @@ experiment:
     - CLCL
     - CLCM
     - CLCH
+    # upper-air: ICON baselines provide 500, 700 and 850 hPa
+    - T_850
+    - T_500
+    - U_850
+    - V_850
+    - U_500
+    - V_500
+    - QV_700
+    - FI_500
   stratification:
     regions:
       - icon

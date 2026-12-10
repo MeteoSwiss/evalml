@@ -4,6 +4,8 @@ from collections import defaultdict
 from matplotlib import pyplot as plt
 import warnings
 from .colormap_loader import load_ncl_colormap
+import re
+
 import numpy as np
 
 
@@ -91,6 +93,71 @@ def _precip_bias_map(accum_h: int) -> dict:
         "levels": [lev * scale for lev in [-1, -0.5, -0.25, -0.1, 0.1, 0.25, 0.5, 1]],
         "units": "mm",
     }
+
+
+# Score maps of upper-air parameters (<VAR>_<hPa>, e.g. T_850): one entry per
+# variable applies to every pressure level ("T.BIAS.map", "T.score.map"); a
+# level-specific key ("QV_500.BIAS.map") takes precedence. "scale" converts the
+# scores to the units of the levels (QV kg/kg -> g/kg, FI m2/s2 -> m);
+# "units_label" is shown as is (earthkit-plots reduces g/kg to "dimensionless").
+def _bias_map(half_width: float, step: float, units: str, **extra) -> dict:
+    """Diverging RdBu_r levels from -half_width to half_width, centred on zero."""
+    levels = np.round(np.arange(-half_width, half_width + step / 2, step), 10)
+    return {
+        "cmap": plt.get_cmap("RdBu_r", len(levels) - 1),
+        "levels": levels,
+        "units": units,
+    } | extra
+
+
+def _error_map(vmax: float, step: float, units: str, **extra) -> dict:
+    """Sequential Reds levels from 0 to vmax for RMSE, MAE and STDE."""
+    levels = np.round(np.arange(0, vmax + step / 2, step), 10)
+    return {
+        "cmap": plt.get_cmap("Reds", len(levels) - 1),
+        "levels": levels,
+        "units": units,
+    } | extra
+
+
+_G = 9.80665  # m/s2, geopotential to geopotential height
+_UPPER_AIR_SCORE_MAPS = {
+    **{
+        f"{v}.{kind}": cfg
+        for v in ("T", "TD", "THETAE")
+        for kind, cfg in (
+            ("BIAS.map", _bias_map(2.75, 0.5, "K")),
+            ("score.map", _error_map(3, 0.5, "K")),
+        )
+    },
+    **{
+        f"{v}.{kind}": cfg
+        for v in ("U", "V", "SP")
+        for kind, cfg in (
+            ("BIAS.map", _bias_map(2.75, 0.5, "m/s")),
+            ("score.map", _error_map(6, 1, "m/s")),
+        )
+    },
+    "GH.BIAS.map": _bias_map(11, 2, "m"),
+    "GH.score.map": _error_map(20, 2.5, "m"),
+    "FI.BIAS.map": _bias_map(11, 2, "m", scale=1 / _G),
+    "FI.score.map": _error_map(20, 2.5, "m", scale=1 / _G),
+    "RELHUM.BIAS.map": _bias_map(11, 2, "%"),
+    "RELHUM.score.map": _error_map(20, 2.5, "%"),
+    "DD.BIAS.map": _bias_map(27.5, 5, "°"),
+    "DD.score.map": _error_map(60, 10, "°"),
+    # specific humidity drops by an order of magnitude from 850 to 300 hPa
+    "QV.BIAS.map": _bias_map(0.55, 0.1, "g/kg", scale=1000, units_label="g/kg"),
+    "QV.score.map": _error_map(1.2, 0.2, "g/kg", scale=1000, units_label="g/kg"),
+    **{
+        f"QV_{lev}.{kind}": cfg
+        for lev in (500, 400, 300, 250, 200)
+        for kind, cfg in (
+            ("BIAS.map", _bias_map(0.22, 0.04, "g/kg", scale=1000, units_label="g/kg")),
+            ("score.map", _error_map(0.5, 0.1, "g/kg", scale=1000, units_label="g/kg")),
+        )
+    },
+}
 
 
 _CMAP_DEFAULTS = {
@@ -326,6 +393,50 @@ _CMAP_DEFAULTS = {
     "TOT_PREC1.BIAS.map": _precip_bias_map(1),
     "TOT_PREC6.BIAS.map": _precip_bias_map(6),
     "TOT_PREC24.BIAS.map": _precip_bias_map(24),
+    **_UPPER_AIR_SCORE_MAPS,
 }
 
 CMAP_DEFAULTS = defaultdict(_fallback, _CMAP_DEFAULTS)
+
+
+_PRESSURE_LEVEL = re.compile(r"([A-Z]+)_(\d+)")
+
+
+def score_map_config(param: str, score: str) -> dict | None:
+    """Colour-scale config of a score map, or None if none is defined.
+
+    Looks up, in this order, "<param>.<score>.map", "<param>.score.map" (the
+    error-magnitude scores, not BIAS), and for an upper-air parameter
+    (<VAR>_<hPa>) the same keys with the variable name: "<VAR>.<score>.map"
+    and "<VAR>.score.map".
+    """
+    names = [param]
+    if m := _PRESSURE_LEVEL.fullmatch(param):
+        names.append(m.group(1))
+    for name in names:
+        keys = [f"{name}.{score}.map"]
+        if score != "BIAS":
+            keys.append(f"{name}.score.map")
+        for key in keys:
+            if key in _CMAP_DEFAULTS:
+                return _CMAP_DEFAULTS[key]
+    return None
+
+
+def symmetric_bias_map(values: np.ndarray, n_bands: int = 11) -> dict:
+    """Diverging config centred on zero, scaled to the data.
+
+    Fallback for bias maps without a configured scale: the levels are not
+    comparable between participants.
+    """
+    finite = np.abs(values[np.isfinite(values)])
+    vmax = float(np.percentile(finite, 98)) if finite.size else 0.0
+    if vmax <= 0:
+        vmax = 1.0
+    # round up to 1, 2 or 5 times a power of ten
+    exp = np.floor(np.log10(vmax))
+    vmax = min(f for f in (1, 2, 5, 10) if f * 10**exp >= vmax) * 10**exp
+    return {
+        "cmap": plt.get_cmap("RdBu_r", n_bands),
+        "levels": np.linspace(-vmax, vmax, n_bands + 1),
+    }

@@ -1,12 +1,18 @@
+import warnings
 from contextlib import contextmanager
 from pathlib import Path
 
 import cartopy.crs as ccrs
 import earthkit.plots as ekp
 import numpy as np
+from matplotlib.colors import ListedColormap
 from matplotlib.tri import Triangulation
 
 State = dict[str, np.ndarray | dict[str, np.ndarray]]
+
+# Colour of missing values (e.g. pressure levels below ground) in field plots:
+# light grey, but darker than the white band around zero of diverging scales.
+MISSING_COLOR = "#cccccc"
 
 _PROJECTIONS: dict[str, ccrs.Projection] = {
     "platecarree": ccrs.PlateCarree(),
@@ -117,7 +123,10 @@ class StatePlotter:
         out_dir.mkdir(exist_ok=True, parents=True)
         self.out_dir = out_dir
 
-        self.tri = Triangulation(self.lon, self.lat)
+        # Triangulations per map projection, computed on first use: the Delaunay
+        # triangulation of a km-scale grid takes seconds, contouring with a
+        # given triangulation does not.
+        self._triangulations: dict[str, tuple[Triangulation, np.ndarray | slice]] = {}
 
     def init_geoaxes(
         self,
@@ -174,6 +183,7 @@ class StatePlotter:
         colorbar: bool = True,
         title: str | None = None,
         gridline_labels: bool = True,
+        units_label: str | None = None,
         **kwargs,
     ):
         """Plot a field on a Map object.
@@ -196,6 +206,9 @@ class StatePlotter:
             between frames (e.g. a rotating globe animation), where the
             labels' varying width would otherwise make the map's position
             shift from frame to frame.
+        units_label : str, optional
+            Units shown on the colorbar as is, instead of the units earthkit-plots
+            formats (which reduces e.g. g/kg to "dimensionless").
         kwargs : dict
             Additional keyword arguments to pass to ax.tripcolor, including cmap,
             vmin, vmax, etc.
@@ -206,47 +219,55 @@ class StatePlotter:
         # of the plotting function is a lot faster than letting tricontourf or
         # tripcolor handle it in general, but not sure if using earthkit
         # removed for now to simplify the workflow
-        if isinstance(proj, ccrs.Orthographic):
-            triang, mask = self._orthographic_tri(proj)
-        else:
-            triang, mask = self.tri, slice(None, None)
+        triang, mask = self._triangulation(proj)
         x, y = triang.x, triang.y
         # TODO: this is hardcoded for when the initial state has two timesteps
         # need to ditch this later
         field = field[mask]
         field = field[-1] if field.ndim == 2 else field.squeeze()
         finite = np.isfinite(field)
+        # triangles with a missing vertex are left out of the contours
+        missing = ~finite[triang.triangles].all(axis=1)
         # TODO: clip data to domain would make plotting faster (especially tripcolor)
         # tried using Map.domain.extract() but too memory heavy (probably uses
         # meshgrid in the background), implement clipping with e.g.
         #   points = np.column_stack((lon,lat));  mask = domain_polygon.contains_points(points)
         # would work but needs handling domain crossing dateline etc.
 
-        # TODO: tricontourf/tripcolor can handle a Triangulation when used directly,
-        # for some reason this doesn not work when using it with earthkit-plot,
-        # guess is that the earthkit-plots check throwing:
-        # "ValueError: x and y arrays must have the same length" is incorrect,
-        # therefore using x,y here
-        # subplot.tripcolor(  # also works but is slower
-        # have to overwrite _plot_kwargs to avoid earthkit-plots trying to pass transform
-        # PlateCarree based on NumpySource
+        # earthkit-plots (up to 1.0.4 at least) does not accept a Triangulation,
+        # but passes extra kwargs on to matplotlib's tricontourf: give the
+        # triangles and the mask of missing triangles there, so that matplotlib
+        # neither re-triangulates the grid nor contours across missing values.
+        # _plot_kwargs is overwritten to avoid earthkit-plots passing the
+        # PlateCarree transform of a NumpySource.
 
         # Normalize style and color-related kwargs
         style_to_use, plot_kwargs = self._prepare_plot_kwargs(style, kwargs)
 
         # An all-NaN field (e.g. accumulations at lead 0) leaves nothing to
         # contour: only the map layers below are drawn.
-        if finite.any():
+        if not missing.all():
             # Temporarily suppress earthkit-plots internal source-based kwargs
-            with self._temporary_plot_kwargs_override(subplot):
+            with (
+                self._temporary_plot_kwargs_override(subplot),
+                warnings.catch_warnings(),
+            ):
+                # matplotlib uses triangles and mask, yet warns they were unused
+                warnings.filterwarnings(
+                    "ignore", "The following kwargs were not used by contour"
+                )
                 subplot.tricontourf(
-                    x=x[finite],
-                    y=y[finite],
-                    z=field[finite],
+                    x=x,
+                    y=y,
+                    z=field,
+                    triangles=triang.triangles,
+                    mask=missing if missing.any() else None,
                     style=style_to_use,
                     transform=proj,
                     **plot_kwargs,
                 )  # for earthkit.plots to work properly cmap and norm are needed here
+            # show missing values (e.g. pressure levels below ground) in grey
+            self._shade_missing(subplot, triang, missing, proj)
         # TODO: gridlines etc would be nicer to have in the init, but I didn't get
         # them to overlay the plot layer
 
@@ -259,7 +280,7 @@ class StatePlotter:
             subplot.gridlines(draw_labels=False)
 
         if colorbar:
-            subplot.legend()
+            subplot.legend(label=None if units_label is None else f"({units_label})")
         if title:
             subplot.title(title)
 
@@ -289,6 +310,29 @@ class StatePlotter:
 
         return style, plot_kwargs
 
+    @staticmethod
+    def _shade_missing(
+        subplot: ekp.Map,
+        triang: Triangulation,
+        missing: np.ndarray,
+        proj: ccrs.Projection,
+    ) -> None:
+        """Draw the triangles flagged as missing in grey."""
+        if not missing.any():
+            return
+        # triang holds projected coordinates for orthographic maps, lon/lat else
+        crs = proj if isinstance(proj, ccrs.Orthographic) else ccrs.PlateCarree()
+        subplot.ax.tripcolor(
+            triang.x,
+            triang.y,
+            triang.triangles[missing],
+            facecolors=np.zeros(missing.sum()),
+            cmap=ListedColormap([MISSING_COLOR]),
+            edgecolors="none",
+            transform=crs._as_mpl_transform(subplot.ax),
+            zorder=4,  # above the field, below coastlines and borders
+        )
+
     @contextmanager
     def _temporary_plot_kwargs_override(self, subplot: ekp.Map):
         """Temporarily override internal _plot_kwargs to avoid transform issues."""
@@ -305,6 +349,23 @@ class StatePlotter:
                     delattr(subplot, "_plot_kwargs")
                 except Exception:
                     pass
+
+    def _triangulation(
+        self, proj: ccrs.Projection
+    ) -> tuple[Triangulation, np.ndarray | slice]:
+        """Return the (cached) triangulation of the grid for a map projection.
+
+        The second element selects the grid points used by the triangulation.
+        """
+        orthographic = isinstance(proj, ccrs.Orthographic)
+        key = proj.proj4_init if orthographic else "lonlat"
+        if key not in self._triangulations:
+            self._triangulations[key] = (
+                self._orthographic_tri(proj)
+                if orthographic
+                else (Triangulation(self.lon, self.lat), slice(None, None))
+            )
+        return self._triangulations[key]
 
     def _orthographic_tri(
         self, proj: ccrs.Projection

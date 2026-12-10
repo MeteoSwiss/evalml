@@ -128,10 +128,11 @@ def main():
     field, units_override = preprocess_field(base_param, state)
     validtime = state["valid_time"].strftime("%Y%m%d%H%M")
 
+    # one plotter for all regions: it triangulates the grid once per projection
+    plotter = StatePlotter(state["longitudes"], state["latitudes"], outdir)
     for region_name, region_cfg in regions.items():
         LOG.info("Plotting region %s", region_name)
         outfn = outdir / f"frame_{lead_time}_{param}_{region_name}.png"
-        plotter = StatePlotter(state["longitudes"], state["latitudes"], outdir)
         projection, extent = resolve_region(region_name, region_cfg, lead_time)
         fig = plotter.init_geoaxes(
             nrows=1,
