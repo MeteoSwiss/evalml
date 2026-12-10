@@ -27,14 +27,10 @@ _LAPSE_RATE_PARAMS: dict[str, tuple[float, str]] = {
     "PS": (_PS_LAPSE_RATE, "Pa"),
 }
 
-# Angles in degrees: continuous scores use the shortest angular error.
-CIRCULAR_PARAMS: frozenset[str] = frozenset({"DD_10M"})
-
 
 def is_circular(param: str) -> bool:
-    """Whether a param is an angle in degrees: CIRCULAR_PARAMS, and the wind
-    direction on pressure levels (DD_850, DD_500, ...)."""
-    return param in CIRCULAR_PARAMS or re.fullmatch(r"DD_\d+", param) is not None
+    """Whether a param is an angle in degrees (DD_10M, DD_850, DD_500, ...)."""
+    return param == "DD_10M" or re.fullmatch(r"DD_\d+", param) is not None
 
 
 # Class codes (WMO code table 4.201 for PTYPE): only the contingency tables of
@@ -362,7 +358,9 @@ def _compute_statistics(
 def _count_points(valid: xr.DataArray, dim: list[str], source: str) -> xr.DataArray:
     """Number of valid points over ``dim``, as float so it can be aggregated like
     the other metrics."""
-    return valid.sum(dim=dim).astype("float64").expand_dims({"source": [source]})
+    da = valid.sum(dim=dim).astype("float64").expand_dims({"source": [source]})
+    da.attrs = {"units": "1", "long_name": "number of valid points"}
+    return da
 
 
 def _merge_metrics(ds: xr.Dataset, num_workers: int = 4) -> xr.Dataset:
