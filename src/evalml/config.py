@@ -73,6 +73,19 @@ class InferenceResources(BaseModel):
     )
 
 
+# One part of a run's 'start/stop/step' lead times: an integer, in hours unless it
+# has the unit suffix 'm' (minutes) or 'h'. See data_input.parse_step_spec.
+STEP_PART_PATTERN = re.compile(r"\s*(\d+)\s*([hm]?)\s*")
+
+
+def steps_in_minutes(steps: str) -> list[int]:
+    """Lead times of a 'start/stop/step' spec (hours, or with 'h'/'m' units) in minutes."""
+    matches = [STEP_PART_PATTERN.fullmatch(p) for p in steps.split("/")]
+    start, end, step = (int(m.group(1)) for m in matches)
+    factor = 1 if matches[0].group(2) == "m" else 60
+    return [s * factor for s in range(start, end + 1, step)]
+
+
 class RunConfig(BaseModel):
     # Identity contract: fields that determine the inference ENVIRONMENT (venv, squashfs).
     # Changing any of these requires a new environment to be built.
@@ -96,7 +109,10 @@ class RunConfig(BaseModel):
             "The range includes the start lead time and continues with the given step "
             "until reaching or exceeding the end lead time. "
             "Example: '0/120/6' for lead times every 6 hours up to 120 h, "
-            "or '0/33/6' up to 30 h."
+            "or '0/33/6' up to 30 h. For sub-hourly output, give all three in "
+            "minutes with an 'm' suffix, e.g. '10m/360m/10m' every 10 min up to 6 h "
+            "(the GRIB output must then encode steps in minutes, stepUnits: m); "
+            "minute lead times are verified against station observations only."
         ),
     )
     extra_requirements: List[str] = Field(
@@ -155,10 +171,15 @@ class RunConfig(BaseModel):
         parts = v.split("/")
         if len(parts) != 3:
             raise ValueError("Steps must be formatted as 'start/end/step'.")
-        try:
-            start, end, step = map(int, parts)
-        except ValueError:
-            raise ValueError("Start, end, and step must be integers.")
+        matches = [STEP_PART_PATTERN.fullmatch(p) for p in parts]
+        if not all(matches):
+            raise ValueError(
+                "Start, end, and step must be integers, in hours or all with the "
+                f"same unit suffix 'h' or 'm' (e.g. '10m/360m/10m'), got '{v}'."
+            )
+        if len({m.group(2) or "h" for m in matches}) != 1:
+            raise ValueError(f"Start, end, and step of '{v}' must have the same unit.")
+        start, end, step = (int(m.group(1)) for m in matches)
         if start > end:
             raise ValueError(
                 f"Start ({start}) must be less than or equal to end ({end})."
@@ -1007,9 +1028,9 @@ class ConfigModel(BaseModel):
                 continue
             for item in self.runs:
                 steps = getattr(item, next(iter(type(item).model_fields))).steps
-                start, end, step = map(int, steps.split("/"))
                 leadtimes = getattr(cfg, field)
-                unsupported = set(leadtimes) - set(range(start, end + 1, step))
+                produced = set(steps_in_minutes(steps))
+                unsupported = {lt for lt in leadtimes if lt * 60 not in produced}
                 if unsupported:
                     raise ValueError(
                         f"{label}.{field} contains {sorted(unsupported)} h which are not "

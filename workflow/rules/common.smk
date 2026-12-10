@@ -6,7 +6,7 @@ import hashlib
 import json
 from urllib.parse import urlparse
 
-from evalml.config import MODEL_REGISTRY_ROOT
+from evalml.config import MODEL_REGISTRY_ROOT, STEP_PART_PATTERN
 from data_input import inca, truth_type
 from evalml.leadtimes import resolve_leadtimes
 

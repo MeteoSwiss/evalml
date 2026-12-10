@@ -23,7 +23,7 @@ runs:
       # Lead 0 is skipped: no forecast is written there (only the orography).
       steps: 1/6/1
       config: resources/inference/configs/nowcaster-prob-ms-ich1.yaml
-      members: 2
+      members: 1
       # The checkpoint was trained from editable installs (file:// sources): pin the commits of
       # the training workspace (varda-nowcaster-prob-ms/packages).
       extra_requirements:

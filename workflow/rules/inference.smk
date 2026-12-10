@@ -166,9 +166,10 @@ def get_resource(wc, field: str, default):
 
 
 def get_leadtime(wc):
-    """Get the lead time from the run config."""
-    start, end, step = RUN_CONFIGS[wc.run_id]["steps"].split("/")
-    return f"{end}h"
+    """Get the lead time from the run config (in hours, or minutes for sub-hourly steps)."""
+    end = STEP_PART_PATTERN.fullmatch(RUN_CONFIGS[wc.run_id]["steps"].split("/")[1])
+    value, unit = int(end.group(1)), end.group(2) or "h"
+    return f"{value}{unit}"
 
 
 rule inference_prepare_forecaster:

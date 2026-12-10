@@ -548,7 +548,7 @@
           "title": "Label"
         },
         "steps": {
-          "description": "Forecast lead times in hours, formatted as 'start/end/step'. The range includes the start lead time and continues with the given step until reaching or exceeding the end lead time. Example: '0/120/6' for lead times every 6 hours up to 120 h, or '0/33/6' up to 30 h.",
+          "description": "Forecast lead times in hours, formatted as 'start/end/step'. The range includes the start lead time and continues with the given step until reaching or exceeding the end lead time. Example: '0/120/6' for lead times every 6 hours up to 120 h, or '0/33/6' up to 30 h. For sub-hourly output, give all three in minutes with an 'm' suffix, e.g. '10m/360m/10m' every 10 min up to 6 h (the GRIB output must then encode steps in minutes, stepUnits: m); minute lead times are verified against station observations only.",
           "title": "Steps",
           "type": "string"
         },
@@ -1167,7 +1167,7 @@
           "title": "Label"
         },
         "steps": {
-          "description": "Forecast lead times in hours, formatted as 'start/end/step'. The range includes the start lead time and continues with the given step until reaching or exceeding the end lead time. Example: '0/120/6' for lead times every 6 hours up to 120 h, or '0/33/6' up to 30 h.",
+          "description": "Forecast lead times in hours, formatted as 'start/end/step'. The range includes the start lead time and continues with the given step until reaching or exceeding the end lead time. Example: '0/120/6' for lead times every 6 hours up to 120 h, or '0/33/6' up to 30 h. For sub-hourly output, give all three in minutes with an 'm' suffix, e.g. '10m/360m/10m' every 10 min up to 6 h (the GRIB output must then encode steps in minutes, stepUnits: m); minute lead times are verified against station observations only.",
           "title": "Steps",
           "type": "string"
         },
