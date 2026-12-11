@@ -33,6 +33,8 @@ output:
         encoding:
           typeOfGeneratingProcess: 2
           centre: lssw
+          productDefinitionTemplateNumber: 0
+          grib2LocalSectionNumber: 254
         templates:
           samples: resources/templates_index_icon.yaml
         post_processors:

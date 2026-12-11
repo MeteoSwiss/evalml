@@ -36,7 +36,9 @@ else:
 if config["mec"] is not None:
 
     rule prepare_mec_input:
-        """Collect EKF SYNOP, monSYNOP, and reference verSYNOP observation files into the MEC input_obs directory."""
+        """Collect reference verSYNOP observation files into the MEC input_obs directory.
+        Optional: also copy EKF SYNOP and monSYNOP if paths are provided in config.
+        """
         input:
             inference_ok=lambda wc: expand(
                 rules.inference_execute.output.okfile,
@@ -45,15 +47,13 @@ if config["mec"] is not None:
             ),
         output:
             obs=directory(OUT_ROOT / "data/runs/{run_id}/mec/{init_time}/input_obs"),
-            ekf_file=OUT_ROOT
-            / "data/runs/{run_id}/mec/{init_time}/input_obs/ekfSYNOP.nc",
             obs_file=OUT_ROOT
             / "data/runs/{run_id}/mec/{init_time}/input_obs/obsSYNOP.nc",
         log:
             OUT_ROOT / "logs/prepare_mec_input/{run_id}-{init_time}.log",
         params:
-            ekf_root=config["mec"]["ekf_root"],
-            mon_synop_root=config["mec"]["mon_synop_root"],
+            ekf_root=config["mec"].get("ekf_root"),
+            mon_synop_root=config["mec"].get("mon_synop_root"),
             ver_synop_root=config["mec"]["ver_synop_root"],
         shell:
             """
@@ -62,27 +62,51 @@ if config["mec"] is not None:
 
                 mkdir -p {output.obs}
 
-                # extract YYYYMM from init_time (which is YYYYMMDDHHMM)
+                # extract YYYYMM and date from init_time (which is YYYYMMDDHHMM)
                 init="{wildcards.init_time}"
                 ym="${{init:0:6}}"
+                datestr="${{init:0:10}}"
                 echo "init time: ${{init}}"
 
-                # collect observations (ekfSYNOP) and/or (monSYNOP from DWD; includes precip) files
-                cp {params.ekf_root}/${{ym}}/ekfSYNOP_${{init}}00.nc {output.ekf_file}
-                cp {params.mon_synop_root}/${{init:0:10}}/monSYNOP.nc {output.obs}/monSYNOP.nc
+                # Always copy verSYNOP (reference observations) as obsSYNOP.nc — this is mandatory
                 cp {params.ver_synop_root}/verSYNOP_${{init}}00.nc {output.obs_file}
-                echo "Copied obs files to {output.obs}"
+                echo "Copied verSYNOP to obsSYNOP.nc in {output.obs}"
+
+                # Optionally copy EKF if ekf_root is provided
+                if [[ -n "{params.ekf_root}" ]] && [[ "{params.ekf_root}" != "None" ]]; then
+                    if [[ -f "{params.ekf_root}/${{ym}}/ekfSYNOP_${{init}}00.nc" ]]; then
+                        cp "{params.ekf_root}/${{ym}}/ekfSYNOP_${{init}}00.nc" "{output.obs}/ekfSYNOP.nc"
+                        echo "Copied ekfSYNOP to {output.obs}"
+                    else
+                        echo "WARNING: ekfSYNOP file not found at {params.ekf_root}/${{ym}}/ekfSYNOP_${{init}}00.nc" >&2
+                    fi
+                else
+                    echo "Skipping ekfSYNOP: ekf_root not configured"
+                fi
+
+                # Optionally copy monSYNOP if mon_synop_root is provided
+                if [[ -n "{params.mon_synop_root}" ]] && [[ "{params.mon_synop_root}" != "None" ]]; then
+                    if [[ -f "{params.mon_synop_root}/${{datestr}}/monSYNOP.nc" ]]; then
+                        cp "{params.mon_synop_root}/${{datestr}}/monSYNOP.nc" "{output.obs}/monSYNOP.nc"
+                        echo "Copied monSYNOP to {output.obs}"
+                    else
+                        echo "WARNING: monSYNOP file not found at {params.mon_synop_root}/${{datestr}}/monSYNOP.nc" >&2
+                    fi
+                else
+                    echo "Skipping monSYNOP: mon_synop_root not configured"
+                fi
 
             ) >{log} 2>&1
             """
 
     rule link_mec_input:
-        """For each valid time, merge the two inference GRIB files 0h and - 6h and copy it
-        from the source init time into input_mod/, named by source init time.
-        This assembles the model input directory that MEC expects for a single valid time.
+        """For each reference time, create one file per source init time containing:
+        - Forecast fields valid at reference time (init + lead)
+        - Plus time-range variables (previous lead + current lead for differencing)
+        Files named YYYYMMDDHHMM.grib (source init time) in input_mod/
         """
         input:
-            # depend on ALL source grib dirs: for each lead l, source_init = init_time - l hours
+            # depend on ALL source grib dirs: for each lead l, source_init = reference_time - l hours
             obs_file=rules.prepare_mec_input.output.obs_file,
             src_dirs=lambda wc: expand(
                 str(OUT_ROOT / "data/runs/{run_id}/{src_init}/grib"),
@@ -99,12 +123,10 @@ if config["mec"] is not None:
                 ],
             ),
         output:
-            # own the final input_mod directory for this init (and its contents)
             mod=directory(OUT_ROOT / "data/runs/{run_id}/mec/{init_time}/input_mod"),
         log:
             OUT_ROOT / "logs/link_mec_input/{run_id}-{init_time}.log",
         params:
-            # generate a space-separated list of lead hours from the run config
             leads=lambda wc: " ".join(
                 str(l) for l in _parse_steps(RUN_CONFIGS[wc.run_id]["steps"])
             ),
@@ -114,40 +136,61 @@ if config["mec"] is not None:
                 set -euo pipefail
 
                 mkdir -p {output.mod}
+
+                # eccodes tools (grib_copy) are inside the evalml venv — resolve before cd
+                VENV_PKGS="$(pwd)/.venv/lib/python3.12/site-packages"
+                export PATH="$VENV_PKGS/eccodeslib/bin:$PATH"
+                export LD_LIBRARY_PATH="$VENV_PKGS/eckitlib/lib64:$VENV_PKGS/eccodeslib/lib:${{LD_LIBRARY_PATH:-}}"
+
                 cd {output.mod}/../../..
 
-                init="{wildcards.init_time}"
-                echo "Creating input_mod files for init $init (leads: {params.leads})"
+                ref_init="{wildcards.init_time}"
+                echo "Creating input_mod files for reference time $ref_init (leads: {params.leads})"
 
-                # for each configured lead copy (and optionally merge) source files into input_mod
+                # For each lead time, create one file named after the source init time
+                # File contains fields valid at reference time, plus time-range variables
                 for lead in {params.leads}; do
-                    # compute source init such that source_init + lead = ref(init)
-                    src_epoch=$(date -u -d "${{init:0:4}}-${{init:4:2}}-${{init:6:2}}T${{init:8:2}}:${{init:10:2}}:00Z" +%s)
+                    # Calculate source_init: the init time that produced this forecast
+                    # reference_time = source_init + lead_hours
+                    src_epoch=$(date -u -d "${{ref_init:0:4}}-${{ref_init:4:2}}-${{ref_init:6:2}}T${{ref_init:8:2}}:${{ref_init:10:2}}:00Z" +%s)
                     source_init=$(date -u -d "@$((src_epoch - lead * 3600))" +"%Y%m%d%H%M")
-                    # anemoi-inference writes grib/{{date}}{{time_int}}_{{step_int}}.grib where
-                    # time_int is HHMM stripped of leading zeros (e.g. "0000" -> "0", "1800" -> "1800")
+
+                    # anemoi-inference writes: {{init}}/grib/{{date}}{{time_int}}_{{lead}}m.grib
+                    # The 'm' suffix denotes the full-resolution ICON output (all fields).
+                    # Files without 'm' contain only IFS global data.
                     src_date="${{source_init:0:8}}"
                     src_time_int=$((10#${{source_init:8:4}}))
-                    src_rel="$source_init/grib/${{src_date}}${{src_time_int}}_${{lead}}.grib"
+                    grib_file="$source_init/grib/${{src_date}}${{src_time_int}}_${{lead}}m.grib"
 
-                    if [[ -e "$src_rel" ]]; then
-                        dest="mec/{wildcards.init_time}/input_mod/${{source_init}}.grib"
-                        if [[ "$lead" -eq 0 ]]; then
-                            echo "Copying $src_rel -> $dest"
-                            cp "$src_rel" "$dest"
-                        else
-                            prev_lead=$((lead - 6))
-                            prev_rel="$source_init/grib/${{src_date}}${{src_time_int}}_${{prev_lead}}.grib"
-                            if [[ -e "$prev_rel" ]]; then
-                                echo "Merging $prev_rel + $src_rel -> $dest"
-                                cat "$prev_rel" "$src_rel" >"$dest"
-                            else
-                                echo "WARNING: previous lead file $prev_rel not found, copying $src_rel only" >&2
-                                cp "$src_rel" "$dest"
-                            fi
-                        fi
+                    # Output file: named by source_init (MEC replaces _FCR_TIMEMM_ with this)
+                    output_file="mec/{wildcards.init_time}/input_mod/${{source_init}}.grib"
+
+                    if [[ ! -e "$grib_file" ]]; then
+                        echo "WARNING: source file $grib_file not found" >&2
+                        continue
+                    fi
+
+                    # Filter to only keep fields MEC needs. Extra fields (ccl, sdor, slor)
+                    # with unusual level types cause MEC's GRIB scanner to crash.
+                    MEC_FIELDS="sp/prmsl/u/v/t/q/z/2t/2d/10u/10v/lsm/tp"
+
+                    if [[ "$lead" -eq 0 ]]; then
+                        # Lead 0: only current field, no time-range variable needed
+                        echo "Filtering $grib_file -> $output_file (lead $lead, valid at $ref_init)"
+                        grib_copy -w shortName=$MEC_FIELDS "$grib_file" "$output_file"
                     else
-                        echo "WARNING: source file $src_rel not found" >&2
+                        # Lead > 0: merge previous lead with current lead for time-range variables
+                        prev_lead=$((lead - 6))
+                        prev_grib="$source_init/grib/${{src_date}}${{src_time_int}}_${{prev_lead}}m.grib"
+
+                        if [[ -e "$prev_grib" ]]; then
+                            echo "Filtering+merging $prev_grib + $grib_file -> $output_file"
+                            echo "  (lead $prev_lead valid at $(date -u -d "@$((src_epoch - prev_lead * 3600))" +"%Y%m%d%H%M"), lead $lead valid at $ref_init)"
+                            grib_copy -w shortName=$MEC_FIELDS "$prev_grib" "$grib_file" "$output_file"
+                        else
+                            echo "WARNING: previous lead file $prev_grib not found, using current lead only"
+                            grib_copy -w shortName=$MEC_FIELDS "$grib_file" "$output_file"
+                        fi
                     fi
                 done
             ) >{log} 2>&1
@@ -172,16 +215,19 @@ if config["mec"] is not None:
                 --namelist {output.namelist}
             """
 
-    rule sarus_pull_mec:
-        """Pull the MEC sarus container image once before parallel MEC jobs."""
-        output:
-            touch(OUT_ROOT / "logs/sarus_pull_mec.ok"),
-        localrule: True
-        shell:
-            "sarus pull container-registry.meteoswiss.ch/mecctr/mec-container:0.1.0-main"
+    # rule sarus_pull_mec:
+    #     """Pull the MEC sarus container image once before parallel MEC jobs."""
+    #     output:
+    #         touch(OUT_ROOT / "logs/sarus_pull_mec.ok"),
+    #     localrule: True
+    #     shell:
+    #         """
+    #         export SARUS_IMAGESTORE=/users/paa/.parallax_imagestore
+    #         sarus pull container-registry.meteoswiss.ch/mecctr/mec-container:0.1.0-main
+    #         """
 
     rule run_mec:
-        """Run the MEC container for one initialisation time, producing a verSYNOP feedback file in fdbk_files/.
+        """Run the MEC executable for one initialisation time, producing a verSYNOP feedback file in fdbk_files/.
         TODO: Support not only 6h intervals for time-range variables such as precipitation.
         Rather, make this dependent on the steps of the forecasts.
         """
@@ -189,35 +235,41 @@ if config["mec"] is not None:
             namelist=rules.generate_mec_namelist.output.namelist,
             prepare_obs=rules.prepare_mec_input.output.obs_file,
             mod_dir=directory(rules.link_mec_input.output.mod),
-            pull_ok=rules.sarus_pull_mec.output,
         output:
             fdbk_file=OUT_ROOT
             / "data/runs/{run_id}/fdbk_files/verSYNOP_{init_time}00.nc",
         log:
             OUT_ROOT / "logs/run_mec/{run_id}-{init_time}.log",
+        resources:
+            mem_mb=4000,
+            cpus_per_task=2,
+            runtime=120,
         shell:
             """
             (
                 set -euo pipefail
 
                 run_dir=$(dirname {input.namelist})
-                abs_run_dir=$(realpath "$run_dir")
-                abs_mod_root=$(realpath "$run_dir/../..") # two levels up (so that all links are mounted to the container)
 
-                # run container
-                sarus run \
-                    --mount=type=bind,source=$abs_run_dir,destination=/src/bin2 \
-                    --mount=type=bind,source=$abs_mod_root,destination=$abs_mod_root,readonly \
-                    --mount=type=bind,source=/oprusers/osm/opr.inn/data/,destination=/oprusers/osm/opr.inn/data/ \
-                    container-registry.meteoswiss.ch/mecctr/mec-container:0.1.0-main
+                # Run MEC using local executable
+                cd "$run_dir"
+                export LM_HOST=balfrin-ln002
+                source /oprusers/osm/opr.inn/abs/mec.env
+                cp /oprusers/osm/opr.inn/abs/mec .
+                ./mec > ./mec_out.log 2>&1
+                cd -
 
-                # Run MEC using local executable (Alternative to sarus container)
-                #cd "$run_dir"
-                #export LM_HOST=balfrinew-ln002
-                #source /oprusers/osm/opr.inn/abs/mec.env
-                #cp /oprusers/osm/opr.inn/abs/mec .
-                #./mec > ./mec_out.log 2>&1
-                #cd -
+                # Run MEC using Sarus container (Alternative — currently hangs due to MPICH/OFI issue)
+                # TODO: Container's MPICH 4.0 (ch4:ofi) hangs in MPI_Init without a fabric provider.
+                # Needs container rebuild with ch3:sock or admin guidance on OFI setup.
+                # abs_run_dir=$(realpath "$run_dir")
+                # abs_mod_root=$(realpath "$run_dir/../..")
+                # export SARUS_IMAGESTORE=/users/paa/.parallax_imagestore
+                # sarus run \
+                #     --mount=type=bind,source=$abs_run_dir,destination=/src/bin2 \
+                #     --mount=type=bind,source=$abs_mod_root,destination=$abs_mod_root,readonly \
+                #     --mount=type=bind,source=/oprusers/osm/opr.inn/data/,destination=/oprusers/osm/opr.inn/data/ \
+                #     container-registry.meteoswiss.ch/mecctr/mec-container:0.1.0-main
 
                 # copy the output file to the final location for the Feedback files
                 # and rename to match NWP conventions
