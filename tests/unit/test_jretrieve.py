@@ -290,7 +290,7 @@ def test_load_obs_data_from_jretrieve(monkeypatch):
 def test_load_truth_data_forwards_root(monkeypatch):
     seen = {}
 
-    def fake_loader(root, reftime, steps, params):
+    def fake_loader(root, reftime, steps, params, **kwargs):
         seen["root"] = root
         return "SENTINEL"
 
@@ -350,3 +350,67 @@ def test_load_obs_relative_humidity_and_wet_bulb(monkeypatch):
     )[0]
     np.testing.assert_allclose(out["TW_2M"], expected, rtol=1e-6)
     assert 278.15 < expected < 283.15
+
+
+def test_load_obs_data_from_jretrieve_ten_minutes(monkeypatch):
+    """With lead times in minutes, the 10-min observations are kept; hourly sums
+    (TOT_PREC1) only have values at full hours."""
+    meta = pd.DataFrame(
+        {
+            "station": [1],
+            "op_since": [19800101000000],
+            "op_till": [""],
+            "parameter": ["tre200s0"],
+            "latitude": [47.48],
+            "longitude": [8.54],
+            "elev": [426.0],
+            "stn_name": ["Zurich"],
+            "nat_abbr": ["KLO"],
+        }
+    )
+    termins = [20240101030000 + 1000 * i for i in range(6)] + [20240101040000]
+    data = pd.DataFrame(
+        {
+            "station": [1] * 7,
+            "termin": termins,
+            "tre200s0": [4.6, 4.4, 4.3, 4.3, 4.4, 4.4, 4.4],  # degC
+            "rre150z0": [0.1, 0.5, 0.3, 0.0, 0.0, 0.0, 0.0],  # mm in 10 min
+            "rre150h0": [0.4, None, None, None, None, None, 0.8],  # mm in 1 h
+        }
+    )
+    seen = {}
+
+    def fake_fetch_data(**kw):
+        seen.update(kw)
+        return data
+
+    monkeypatch.setattr(jr, "check_prerequisites", lambda *a, **k: None)
+    monkeypatch.setattr(jr, "fetch_meta", lambda **kw: meta)
+    monkeypatch.setattr(jr, "fetch_data", fake_fetch_data)
+
+    ds = data_input.load_obs_data_from_jretrieve(
+        "jretrievedwh:locations=KLO",
+        datetime(2024, 1, 1, 3, 0),
+        [10, 20, 30, 40, 50, 60],
+        ["T_2M", "TOT_PREC10MIN", "TOT_PREC1"],
+        step_unit="m",
+    )
+
+    assert seen["increment_minutes"] == 10
+    assert seen["end"] == datetime(2024, 1, 1, 4, 10)
+    expected_times = np.datetime64("2024-01-01T03:10") + np.arange(6) * np.timedelta64(
+        10, "m"
+    )
+    np.testing.assert_array_equal(ds["time"].values, expected_times)
+    np.testing.assert_allclose(
+        ds["T_2M"].sel(values="KLO").values,
+        np.array([4.4, 4.3, 4.3, 4.4, 4.4, 4.4]) + 273.15,
+        rtol=1e-6,
+    )
+    np.testing.assert_allclose(
+        ds["TOT_PREC10MIN"].sel(values="KLO").values, [0.5, 0.3, 0, 0, 0, 0]
+    )
+    np.testing.assert_allclose(
+        ds["TOT_PREC1"].sel(values="KLO").values,
+        [np.nan] * 5 + [0.8],
+    )

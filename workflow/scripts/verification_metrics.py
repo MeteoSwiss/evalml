@@ -12,7 +12,7 @@ from verification import verify, apply_lapse_rate_correction_inplace  # noqa: E4
 from verification.spatial import map_forecast_to_truth  # noqa: E402
 from verification.valid_mask import apply_valid_mask, combine_valid_masks  # noqa: E402
 from data_input import (
-    parse_steps,
+    parse_step_spec,
     load_forecast_data,
     load_truth_data,
     truth_type,
@@ -32,7 +32,7 @@ class ScriptConfig(Namespace):
     baseline_zarr: Path = None
     reftime: datetime = None
     params: list[str] = ["T_2M", "TD_2M", "U_10M", "V_10M"]
-    steps: list[int] = parse_steps("0/120/6")
+    steps: tuple[list[int], str] = parse_step_spec("0/120/6")
 
 
 def load_holdout_stations(path: Path) -> list[str]:
@@ -94,9 +94,15 @@ def load_aligned_data(args, params: list[str]) -> tuple[xr.Dataset, xr.Dataset]:
 
     # get baseline forecast data
     now = datetime.now()
+    steps, step_unit = args.steps
 
     fcst = load_forecast_data(
-        args.forecast, args.reftime, args.steps, params, member=args.member
+        args.forecast,
+        args.reftime,
+        steps,
+        params,
+        member=args.member,
+        step_unit=step_unit,
     )
 
     LOG.info(
@@ -107,7 +113,9 @@ def load_aligned_data(args, params: list[str]) -> tuple[xr.Dataset, xr.Dataset]:
 
     # get truth data
     now = datetime.now()
-    truth = load_truth_data(args.truth, args.reftime, args.steps, params)
+    truth = load_truth_data(
+        args.truth, args.reftime, steps, params, step_unit=step_unit
+    )
     LOG.info(
         "Loaded truth data in %s seconds: \n%s",
         (datetime.now() - now).total_seconds(),
@@ -220,9 +228,12 @@ if __name__ == "__main__":
     )
     parser.add_argument(
         "--steps",
-        type=parse_steps,
+        type=parse_step_spec,
         default="0/120/6",
-        help="Forecast steps in the format 'start/stop/step' (default: 0/120/6).",
+        help=(
+            "Forecast steps in the format 'start/stop/step', in hours (default: 0/120/6) "
+            "or with a unit, e.g. '10m/360m/10m' for every 10 min up to 6 h."
+        ),
     )
     parser.add_argument(
         "--source_id",

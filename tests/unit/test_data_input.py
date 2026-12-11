@@ -16,9 +16,13 @@ from data_input import (
     compute_derived,
     get_base_params,
     get_grib_load_params,
+    aggregation_minutes,
     get_steps,
+    load_forecast_data,
     load_truth_data,
     parse_aggregated_param,
+    parse_step_spec,
+    parse_steps,
 )
 
 
@@ -494,3 +498,255 @@ def test_analysis_zarr_skips_unavailable_params_and_masks_cin(tmp_path, caplog):
     assert np.isnan(truth["CIN_MU"]).all()
     assert truth.sizes["time"] == 2
     assert "HZEROCL" in caplog.text and "Cannot derive TOT_SNOW" in caplog.text
+
+
+# ---------------------------------------------------------------------------
+# Sub-hourly lead times (steps in minutes)
+# ---------------------------------------------------------------------------
+
+
+def _make_cumul_ds_minutes(steps_min, values, var="TOT_PREC"):
+    step = np.array([np.timedelta64(m, "m") for m in steps_min]).astype(
+        "timedelta64[ns]"
+    )
+    da = xr.DataArray(
+        np.array(values, dtype=np.float64), dims=("step",), coords={"step": step}
+    )
+    return xr.Dataset({var: da})
+
+
+@pytest.mark.parametrize(
+    "spec, expected",
+    [
+        ("0/120/6", (list(range(0, 121, 6)), "h")),
+        ("1/6/1", ([1, 2, 3, 4, 5, 6], "h")),
+        ("1h/6h/1h", ([1, 2, 3, 4, 5, 6], "h")),
+        ("10m/360m/10m", (list(range(10, 361, 10)), "m")),
+    ],
+)
+def test_parse_step_spec(spec, expected):
+    assert parse_step_spec(spec) == expected
+
+
+@pytest.mark.parametrize("spec", ["10m/6h/10m", "1/6", "a/b/c", "10x/20x/10x", "0/6/0"])
+def test_parse_step_spec_invalid(spec):
+    with pytest.raises(ValueError):
+        parse_step_spec(spec)
+
+
+def test_parse_steps_refuses_minutes():
+    """Code paths that only know hours must not take minute steps for hours."""
+    assert parse_steps("0/6/1") == list(range(7))
+    with pytest.raises(ValueError, match="minutes"):
+        parse_steps("10m/360m/10m")
+
+
+def test_parse_aggregated_minute_window():
+    assert parse_aggregated_param("TOT_PREC10MIN") == ("TOT_PREC", 10 / 60)
+    assert aggregation_minutes("TOT_PREC10MIN") == 10
+    assert aggregation_minutes("TOT_PREC6") == 360
+    assert aggregation_minutes("T_2M") is None
+    assert get_base_params(["TOT_PREC10MIN"]) == ["TOT_PREC"]
+
+
+def test_get_steps_minutes():
+    # hourly window on 10-min steps: the step one hour earlier is needed
+    assert get_steps([60, 70], ["TOT_PREC1"], step_unit="m") == [0, 10, 60, 70]
+    assert get_steps([10, 20], ["TOT_PREC10MIN"], step_unit="m") == [0, 10, 20]
+    # a 10-min window has no whole number of hourly steps: nothing to add
+    assert get_steps([1, 2], ["TOT_PREC10MIN"]) == [1, 2]
+
+
+def test_disaggregated_params_on_ten_minute_steps():
+    """TOT_PREC10MIN and TOT_PREC1 from cumulative 10-min TOT_PREC (minute steps)."""
+    steps = list(range(10, 361, 10))
+    cumul = np.cumsum([0.0] + [float(i) for i in range(1, 37)])  # i mm in slot i
+    ds = _make_cumul_ds_minutes([0] + steps, cumul)
+
+    result = _disaggregated_and_derived_params(
+        ds, steps=steps, params=["TOT_PREC10MIN", "TOT_PREC1"], step_unit="m"
+    )
+
+    np.testing.assert_array_equal(
+        result["step"].values,
+        np.array([np.timedelta64(m, "m") for m in steps]).astype("timedelta64[ns]"),
+    )
+    np.testing.assert_allclose(result["TOT_PREC10MIN"].values, np.arange(1, 37))
+    hourly = result["TOT_PREC1"].values
+    assert np.isnan(hourly[:5]).all()  # +10 ... +50 min: window starts before init
+    np.testing.assert_allclose(hourly[5], sum(range(1, 7)))  # +60 min: slots 1-6
+    np.testing.assert_allclose(hourly[6], sum(range(2, 8)))  # +70 min: slots 2-7
+
+
+def test_ten_minute_window_is_nan_for_hourly_steps(caplog):
+    """An hourly participant (e.g. INCA, ICON) cannot provide TOT_PREC10MIN: NaN."""
+    ds = _make_cumul_ds([0, 1, 2], [0.0, 1.0, 3.0])
+
+    result = _disaggregated_and_derived_params(
+        ds, steps=[1, 2], params=["TOT_PREC10MIN", "TOT_PREC1"]
+    )
+
+    assert result["TOT_PREC10MIN"].isnull().all()
+    np.testing.assert_allclose(result["TOT_PREC1"].values, [1.0, 2.0])
+    assert "TOT_PREC10MIN" in caplog.text
+
+
+def test_minute_steps_refused_for_inca_truth_and_baselines(tmp_path):
+    """Minute lead times are only supported for ML GRIB output, station truth and
+    anemoi dataset truth."""
+    with pytest.raises(ValueError, match="station truth"):
+        load_truth_data(
+            tmp_path / "INCA", datetime(2024, 1, 1), [10], ["T_2M"], step_unit="m"
+        )
+    with pytest.raises(ValueError, match="ML GRIB output"):
+        load_forecast_data(
+            tmp_path / "INCA", datetime(2024, 1, 1), [10], ["T_2M"], step_unit="m"
+        )
+
+
+def test_collect_ml_grib_files_minute_steps(tmp_path):
+    """GRIB output with stepUnits=m is named with the unit (…_10m.grib); hourly
+    output keeps the plain or zero-padded names."""
+    from data_input import _collect_ml_grib_files
+
+    for name in ["20240101300_0m", "20240101300_10m", "20240101300_60m", "20240101300_1"]:
+        (tmp_path / f"{name}.grib").touch()
+
+    minutes = _collect_ml_grib_files(tmp_path, [0, 10, 60], step_unit="m")
+    assert [f.name for f in minutes] == [
+        "20240101300_0m.grib",
+        "20240101300_10m.grib",
+        "20240101300_60m.grib",
+    ]
+    # hours never pick up minute files (and the other way round)
+    assert [f.name for f in _collect_ml_grib_files(tmp_path, [0, 1, 10])] == [
+        "20240101300_1.grib"
+    ]
+    assert _collect_ml_grib_files(tmp_path, [1], step_unit="m") == []
+
+
+# ---------------------------------------------------------------------------
+# Sub-hourly anemoi dataset truth (10-min REA-L-CH1)
+# ---------------------------------------------------------------------------
+
+
+def _write_timeseries_zarr(
+    path, variables: dict[str, np.ndarray], freq_min: int, metadata=None
+) -> None:
+    """An anemoi dataset on 2 grid cells with dates every `freq_min` from 2024-01-01
+    00:00; each variable is a 1-D series (the same on both cells)."""
+    n_times = len(next(iter(variables.values())))
+    n_cells = 2
+    data = np.stack(
+        [
+            np.repeat(np.asarray(v, dtype=np.float32)[:, None], n_cells, axis=1)
+            for v in variables.values()
+        ],
+        axis=1,
+    )[:, :, None, :]  # (time, variable, ensemble, cell)
+    dates = np.datetime64("2024-01-01T00:00", "ns") + (
+        np.arange(n_times) * freq_min
+    ).astype("timedelta64[m]")
+    attrs = {"variables": list(variables)}
+    if metadata is not None:
+        attrs["variables_metadata"] = metadata
+    xr.Dataset(
+        {
+            "data": (("time", "variable", "ensemble", "cell"), data),
+            "dates": ("time", dates),
+            "latitudes": ("cell", [46.0, 47.0]),
+            "longitudes": ("cell", [7.0, 8.0]),
+        },
+        attrs=attrs,
+    ).to_zarr(path, consolidated=False)
+
+
+def test_ten_minute_dataset_truth(tmp_path):
+    """10-min REA-L-CH1: TOT_PREC_10M in kg m-2 (no m→mm conversion), verified
+    every 10 min; TOT_PREC1 is the sum of the six 10-min slots."""
+    n = 2 * 6 + 1  # 00:00 ... 02:00
+    slots = np.arange(n, dtype=float)  # slot i (ending at i*10 min) holds i mm
+    slots[3] = -0.005  # GRIB packing noise: clipped to 0
+    root = tmp_path / "varda-realch1-10m.zarr"
+    _write_timeseries_zarr(
+        root,
+        {
+            "FIS": np.zeros(n),
+            "TOT_PREC_10M": slots,
+            "T_2M": 270.0 + np.arange(n),
+        },
+        freq_min=10,
+        metadata={
+            "TOT_PREC_10M": {
+                "period": ["0h", "10m"],
+                "process": "accumulation",
+                "units": "kg m-2",
+            }
+        },
+    )
+    steps = list(range(10, 121, 10))
+
+    truth = load_truth_data(
+        root,
+        datetime(2024, 1, 1),
+        steps,
+        ["T_2M", "TOT_PREC10MIN", "TOT_PREC1"],
+        step_unit="m",
+    )
+
+    expected_times = np.datetime64("2024-01-01T00:00", "ns") + np.array(
+        steps, dtype="timedelta64[m]"
+    )
+    np.testing.assert_array_equal(truth["time"].values, expected_times)
+    np.testing.assert_allclose(truth["T_2M"].isel(values=0), 270.0 + np.arange(1, 13))
+    clipped = np.clip(slots, 0, None)
+    np.testing.assert_allclose(truth["TOT_PREC10MIN"].isel(values=0), clipped[1:])
+    hourly = truth["TOT_PREC1"].isel(values=0).values
+    assert np.isnan(hourly[:5]).all()  # window starts before the init
+    np.testing.assert_allclose(hourly[5], clipped[1:7].sum())  # +60 min
+    np.testing.assert_allclose(hourly[11], clipped[7:13].sum())  # +120 min
+
+
+def test_ten_minute_dataset_truth_hourly_steps(tmp_path):
+    """The 10-min dataset also serves hourly lead times: TOT_PREC1 from 6 slots."""
+    n = 2 * 6 + 1
+    root = tmp_path / "varda-realch1-10m.zarr"
+    _write_timeseries_zarr(
+        root,
+        {"FIS": np.zeros(n), "TOT_PREC_10M": np.ones(n), "T_2M": np.arange(n)},
+        freq_min=10,
+        metadata={"TOT_PREC_10M": {"period": ["0h", "10m"], "units": "kg m-2"}},
+    )
+
+    truth = load_truth_data(root, datetime(2024, 1, 1), [1, 2], ["T_2M", "TOT_PREC1"])
+
+    np.testing.assert_allclose(truth["T_2M"].isel(values=0), [6.0, 12.0])
+    np.testing.assert_allclose(truth["TOT_PREC1"].isel(values=0), [6.0, 6.0])
+
+
+def test_hourly_dataset_truth_minute_steps(tmp_path):
+    """KENDA-like hourly zarr (TOT_PREC_1H in m) with 10-min lead times: values at
+    whole hours only, NaN in between."""
+    n = 3  # 00:00, 01:00, 02:00
+    root = tmp_path / "kenda.zarr"
+    _write_timeseries_zarr(
+        root,
+        {
+            "FIS": np.zeros(n),
+            "TOT_PREC_1H": [0.0, 0.002, 0.003],
+            "T_2M": [270.0, 271.0, 272.0],
+        },
+        freq_min=60,
+    )
+    steps = list(range(10, 121, 10))
+
+    truth = load_truth_data(
+        root, datetime(2024, 1, 1), steps, ["T_2M", "TOT_PREC1"], step_unit="m"
+    )
+
+    prec = truth["TOT_PREC1"].isel(values=0).values
+    np.testing.assert_allclose(prec[[5, 11]], [2.0, 3.0])  # m → mm
+    assert np.isnan(np.delete(prec, [5, 11])).all()
+    t2m = truth["T_2M"].isel(values=0).values
+    np.testing.assert_allclose(t2m[[5, 11]], [271.0, 272.0])
+    assert np.isnan(np.delete(t2m, [5, 11])).all()

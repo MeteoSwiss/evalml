@@ -1,0 +1,27 @@
+# ICON-CH1 templates for the 10-min nowcasters trained on REA-L-CH1
+# (varda-realch1-fdb-1km-2014-2025-10m-sfc-v1.zarr, ICON-CH1 native grid).
+# As templates_index_icon.yaml, plus the variables these checkpoints name differently:
+# TOT_PREC_10M (written as TOT_PREC, cumulative from the start of the forecast) and T_G.
+- - {levtype: sfc, param: [T_2M, TD_2M, U_10M, V_10M]}
+  - resources/icon-ch1-typeOfLevel=heightAboveGround.grib
+
+- - {levtype: sfc, param: [FR_LAND, PS, FIS, T_G, CLCT]}
+  - resources/icon-ch1-typeOfLevel=surface.grib
+
+- - {levtype: sfc, param: [PMSL]}
+  - resources/icon-ch1-typeOfLevel=meanSea.grib
+
+- - {levtype: sfc, param: [TOT_PREC, TOT_PREC_10M]}
+  - resources/icon-ch1-shortName=TOT_PREC.grib
+
+- - {levtype: sfc, param: [CLCH]}
+  - resources/icon-ch1-shortName=CLCH.grib
+
+- - {levtype: sfc, param: [CLCM]}
+  - resources/icon-ch1-shortName=CLCM.grib
+
+- - {levtype: sfc, param: [CLCL]}
+  - resources/icon-ch1-shortName=CLCL.grib
+
+- - {levtype: sfc, param: [CAPE_MU]}
+  - resources/icon-ch1-typeOfLevel=atmMU.grib

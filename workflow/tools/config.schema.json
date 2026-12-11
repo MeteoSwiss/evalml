@@ -548,7 +548,7 @@
           "title": "Label"
         },
         "steps": {
-          "description": "Forecast lead times in hours, formatted as 'start/end/step'. The range includes the start lead time and continues with the given step until reaching or exceeding the end lead time. Example: '0/120/6' for lead times every 6 hours up to 120 h, or '0/33/6' up to 30 h.",
+          "description": "Forecast lead times in hours, formatted as 'start/end/step'. The range includes the start lead time and continues with the given step until reaching or exceeding the end lead time. Example: '0/120/6' for lead times every 6 hours up to 120 h, or '0/33/6' up to 30 h. For sub-hourly output, give all three in minutes with an 'm' suffix, e.g. '10m/360m/10m' every 10 min up to 6 h (the GRIB output must then encode steps in minutes, stepUnits: m); minute lead times are verified against station observations or an anemoi dataset truth with sub-hourly dates (e.g. the 10-min REA-L-CH1 dataset).",
           "title": "Steps",
           "type": "string"
         },
@@ -577,6 +577,13 @@
           "description": "If true, the ECCODES_DEFINITION_PATH environment variable will not be set to the COSMO local definitions.",
           "title": "Disable Local Eccodes Definitions",
           "type": "boolean"
+        },
+        "members": {
+          "default": 1,
+          "description": "Number of ensemble members to run, for probabilistic (ensemble) models. With 1 (default) the run is a single forecast, as without this option. With N > 1 the inference runs N times per initialisation, member i with seed i, each in data/runs/<run>/<init>/member_<iii>/. The rest of the workflow (verification, plots, reports) uses member 000, which <init>/grib links to; the other members are not verified. Forecasters only.",
+          "minimum": 1,
+          "title": "Members",
+          "type": "integer"
         },
         "config": {
           "anyOf": [
@@ -1160,7 +1167,7 @@
           "title": "Label"
         },
         "steps": {
-          "description": "Forecast lead times in hours, formatted as 'start/end/step'. The range includes the start lead time and continues with the given step until reaching or exceeding the end lead time. Example: '0/120/6' for lead times every 6 hours up to 120 h, or '0/33/6' up to 30 h.",
+          "description": "Forecast lead times in hours, formatted as 'start/end/step'. The range includes the start lead time and continues with the given step until reaching or exceeding the end lead time. Example: '0/120/6' for lead times every 6 hours up to 120 h, or '0/33/6' up to 30 h. For sub-hourly output, give all three in minutes with an 'm' suffix, e.g. '10m/360m/10m' every 10 min up to 6 h (the GRIB output must then encode steps in minutes, stepUnits: m); minute lead times are verified against station observations or an anemoi dataset truth with sub-hourly dates (e.g. the 10-min REA-L-CH1 dataset).",
           "title": "Steps",
           "type": "string"
         },
@@ -1189,6 +1196,13 @@
           "description": "If true, the ECCODES_DEFINITION_PATH environment variable will not be set to the COSMO local definitions.",
           "title": "Disable Local Eccodes Definitions",
           "type": "boolean"
+        },
+        "members": {
+          "default": 1,
+          "description": "Number of ensemble members to run, for probabilistic (ensemble) models. With 1 (default) the run is a single forecast, as without this option. With N > 1 the inference runs N times per initialisation, member i with seed i, each in data/runs/<run>/<init>/member_<iii>/. The rest of the workflow (verification, plots, reports) uses member 000, which <init>/grib links to; the other members are not verified. Forecasters only.",
+          "minimum": 1,
+          "title": "Members",
+          "type": "integer"
         },
         "config": {
           "anyOf": [
@@ -1245,7 +1259,7 @@
           "type": "string"
         },
         "root": {
-          "description": "Truth source: an anemoi '.zarr' analysis (e.g. KENDA), the INCA-CH archive (a path with an 'INCA' directory), or 'jretrievedwh:<selector>' for DWH station observations.",
+          "description": "Truth source: an anemoi '.zarr' analysis (e.g. KENDA, or the 10-min REA-L-CH1 reanalysis for sub-hourly lead times), the INCA-CH archive (a path with an 'INCA' directory), or 'jretrievedwh:<selector>' for DWH station observations.",
           "minLength": 1,
           "title": "Root",
           "type": "string"

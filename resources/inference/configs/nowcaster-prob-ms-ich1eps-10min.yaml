@@ -1,0 +1,87 @@
+# anemoi-inference config for the probabilistic multistep nowcasters of varda-nowcaster-prob-ms
+# (offset-forecaster task on REA-L-CH1, ICON-CH1 grid, 10-min steps: inputs at -1h/-10m/0h,
+# outputs +10m..+1h per call, rolled out by 1 h), started from ICON-CH1-EPS forecasts instead
+# of REA-L-CH1.
+#
+# evalml overrides `checkpoint`, `date` and `lead_time`.
+#
+# Same as nowcaster-prob-ms-ich1-10min.yaml except the input: the three input states of a
+# forecast from T are steps +2h, +2h50m and +3h of the ICON-CH1-EPS control run from T-3h,
+# read from the 10-min trajectory dataset (icon-ch1-eps-anemoi-dataset). Needs anemoi-inference
+# with `trajectory_lag` (lclanzi/anemoi-inference feat/lagged-trajectory-input, on top of
+# feat/subhourly-grib-steps).
+lead_time: 6h
+output_frequency: 10m
+
+# Initial conditions and constant forcings (FIS, FR_LAND, ...) from the ICON-CH1-EPS run
+# started 3 h before the initial time; the other forcings are computed. The six-month example
+# dataset holds the runs from 2024-09-10 06 UTC to 2025-03-10 12 UTC, i.e. initial times from
+# 2024-09-10 09 UTC to 2025-03-10 15 UTC.
+# The checkpoint drops SNOWLMT, HZEROCL, CIN_MU and SOILTYP from REA-L-CH1; the ICON dataset
+# has no SNOWLMT (nor VMAX_10M and LPI, which the model only outputs), so the drop leaves exactly
+# the model's 30 input variables.
+input:
+  dataset:
+    dataset: /scratch/mch/llanzila/forecaster-10min/icon-ch1-eps-anemoi-dataset/data/example-ich1eps-ctrl-grib-1km-2024-2025-3h-10m-v1-sfc.zarr
+    drop: [HZEROCL, CIN_MU, SOILTYP]
+    use_trajectories: true
+    trajectory_lag: 3h
+
+# FIS has units m2 s-2 in the ICON-CH1-EPS dataset (correct for a geopotential) but m in the
+# checkpoint (from REA-L-CH1, which stores the same geopotential values): only the unit labels
+# differ. TOT_PREC_10M is a 10-min accumulation in both, but the dataset source does not write
+# that to variables_metadata: add `process: accumulation, period: [0h, 10m]` to TOT_PREC_10M in
+# the zarr's .zattrs after the build (done for the one-month example on 2026-12-11).
+check_variables_compatibility:
+  ignore_units: [FIS]
+
+# One ensemble member per run (the model is an ensemble model with a noise injector):
+# a fixed seed makes reruns reproducible.
+seed: 0
+allow_nans: true
+
+# Step 0 holds only the constant forcings: FIS gives evalml the model orography for the
+# lapse-rate correction. The prognostics are left out of the initial state so that the
+# precipitation accumulated before the initial time (an input) is not added to the totals.
+write_initial_state: true
+initial_state_categories:
+  - constant_forcings
+
+# Top-level post-processors run on every 10-min step: TOT_PREC_10M becomes the total since
+# the start of the forecast (kg m-2).
+post_processors:
+  - accumulate_from_start_of_forecast:
+      accumulations:
+        - TOT_PREC_10M
+
+output:
+  grib:
+    path: grib/{date}{time:04}_{step:03}.grib
+    encoding:
+      typeOfGeneratingProcess: 2
+      centre: lssw
+      # Steps (and accumulation windows) in minutes: hours cannot encode +10 min.
+      stepUnits: m
+    templates:
+      samples: resources/templates_index_icon_nowcaster.yaml
+    # Left out: VMAX_10M (a 10-min maximum, whose sub-hourly start step GRIB cannot encode)
+    # and LPI (no GRIB template).
+    variables:
+      - FIS
+      - T_2M
+      - TD_2M
+      - U_10M
+      - V_10M
+      - PS
+      - PMSL
+      - T_G
+      - CLCT
+      - CLCL
+      - CLCM
+      - CLCH
+      - CAPE_MU
+      - TOT_PREC_10M
+    modifiers:
+      - patches:
+          - variable:
+              TOT_PREC_10M: {shortName: TOT_PREC}

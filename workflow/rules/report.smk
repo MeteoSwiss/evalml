@@ -29,6 +29,23 @@ def _candidate_gpu(run_cfg: dict) -> int:
     return int(getattr(ir, "gpu", 1) or 1)
 
 
+def _system_metrics_spec(run_id: str, init_time: str, member: str | None) -> dict:
+    """Working directory and inference log of one inference job (one member of an
+    ensemble run, or the run itself)."""
+    if member is None:
+        job_dir = run_init_dir(run_id, init_time)
+        log = OUT_ROOT / f"logs/inference_execute/{run_id}-{init_time}.log"
+    else:
+        job_dir = run_init_dir(run_id, init_time) / f"member_{member}"
+        log = OUT_ROOT / f"logs/inference_execute_member/{run_id}-{init_time}-{member}.log"
+    return {
+        "workdir": str(job_dir.resolve()),
+        "run_id": run_id,
+        "init_time": init_time,
+        "log": str(log.resolve()),
+    }
+
+
 rule collect_system_metrics:
     input:
         okfiles=[
@@ -41,23 +58,11 @@ rule collect_system_metrics:
     localrule: True
     params:
         run_info=[
-            {
-                "workdir": str(
-                    (
-                        OUT_ROOT / f"data/runs/{run_id}/{t.strftime('%Y%m%d%H%M')}"
-                    ).resolve()
-                ),
-                "run_id": run_id,
-                "init_time": t.strftime("%Y%m%d%H%M"),
-                "log": str(
-                    (
-                        OUT_ROOT
-                        / f"logs/inference_execute/{run_id}-{t.strftime('%Y%m%d%H%M')}.log"
-                    ).resolve()
-                ),
-            }
+            _system_metrics_spec(run_id, t.strftime("%Y%m%d%H%M"), member)
             for run_id in RUN_CONFIGS
             for t in REFTIMES
+            # one record per member for ensemble runs (members > 1)
+            for member in (member_ids(run_id) if run_members(run_id) > 1 else [None])
         ],
         label_map={
             run_id: (

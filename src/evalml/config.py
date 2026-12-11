@@ -73,6 +73,19 @@ class InferenceResources(BaseModel):
     )
 
 
+# One part of a run's 'start/stop/step' lead times: an integer, in hours unless it
+# has the unit suffix 'm' (minutes) or 'h'. See data_input.parse_step_spec.
+STEP_PART_PATTERN = re.compile(r"\s*(\d+)\s*([hm]?)\s*")
+
+
+def steps_in_minutes(steps: str) -> list[int]:
+    """Lead times of a 'start/stop/step' spec (hours, or with 'h'/'m' units) in minutes."""
+    matches = [STEP_PART_PATTERN.fullmatch(p) for p in steps.split("/")]
+    start, end, step = (int(m.group(1)) for m in matches)
+    factor = 1 if matches[0].group(2) == "m" else 60
+    return [s * factor for s in range(start, end + 1, step)]
+
+
 class RunConfig(BaseModel):
     # Identity contract: fields that determine the inference ENVIRONMENT (venv, squashfs).
     # Changing any of these requires a new environment to be built.
@@ -96,7 +109,11 @@ class RunConfig(BaseModel):
             "The range includes the start lead time and continues with the given step "
             "until reaching or exceeding the end lead time. "
             "Example: '0/120/6' for lead times every 6 hours up to 120 h, "
-            "or '0/33/6' up to 30 h."
+            "or '0/33/6' up to 30 h. For sub-hourly output, give all three in "
+            "minutes with an 'm' suffix, e.g. '10m/360m/10m' every 10 min up to 6 h "
+            "(the GRIB output must then encode steps in minutes, stepUnits: m); "
+            "minute lead times are verified against station observations or an anemoi "
+            "dataset truth with sub-hourly dates (e.g. the 10-min REA-L-CH1 dataset)."
         ),
     )
     extra_requirements: List[str] = Field(
@@ -112,6 +129,18 @@ class RunConfig(BaseModel):
     disable_local_eccodes_definitions: bool = Field(
         False,
         description="If true, the ECCODES_DEFINITION_PATH environment variable will not be set to the COSMO local definitions.",
+    )
+    members: int = Field(
+        1,
+        ge=1,
+        description=(
+            "Number of ensemble members to run, for probabilistic (ensemble) models. "
+            "With 1 (default) the run is a single forecast, as without this option. "
+            "With N > 1 the inference runs N times per initialisation, member i with "
+            "seed i, each in data/runs/<run>/<init>/member_<iii>/. The rest of the "
+            "workflow (verification, plots, reports) uses member 000, which "
+            "<init>/grib links to; the other members are not verified. Forecasters only."
+        ),
     )
     config: Dict[str, Any] | str
 
@@ -143,10 +172,15 @@ class RunConfig(BaseModel):
         parts = v.split("/")
         if len(parts) != 3:
             raise ValueError("Steps must be formatted as 'start/end/step'.")
-        try:
-            start, end, step = map(int, parts)
-        except ValueError:
-            raise ValueError("Start, end, and step must be integers.")
+        matches = [STEP_PART_PATTERN.fullmatch(p) for p in parts]
+        if not all(matches):
+            raise ValueError(
+                "Start, end, and step must be integers, in hours or all with the "
+                f"same unit suffix 'h' or 'm' (e.g. '10m/360m/10m'), got '{v}'."
+            )
+        if len({m.group(2) or "h" for m in matches}) != 1:
+            raise ValueError(f"Start, end, and step of '{v}' must have the same unit.")
+        start, end, step = (int(m.group(1)) for m in matches)
         if start > end:
             raise ValueError(
                 f"Start ({start}) must be less than or equal to end ({end})."
@@ -187,6 +221,19 @@ class TemporalDownscalerConfig(RunConfig):
         None,
         description="Configuration for the forecaster run that this temporal downscaler is based on.",
     )
+
+    @model_validator(mode="after")
+    def _single_member_only(self):
+        if self.members > 1:
+            raise ValueError(
+                "members > 1 is only supported for forecasters, not temporal downscalers."
+            )
+        if self.forecaster is not None and self.forecaster.members > 1:
+            raise ValueError(
+                "The forecaster of a temporal downscaler must have members: 1 (the "
+                "downscaler reads a single forecast)."
+            )
+        return self
 
 
 class BaselineConfig(BaseModel):
@@ -232,7 +279,8 @@ class TruthConfig(BaseModel):
         ...,
         min_length=1,
         description=(
-            "Truth source: an anemoi '.zarr' analysis (e.g. KENDA), the INCA-CH "
+            "Truth source: an anemoi '.zarr' analysis (e.g. KENDA, or the 10-min "
+            "REA-L-CH1 reanalysis for sub-hourly lead times), the INCA-CH "
             "archive (a path with an 'INCA' directory), or 'jretrievedwh:<selector>' "
             "for DWH station observations."
         ),
@@ -982,9 +1030,9 @@ class ConfigModel(BaseModel):
                 continue
             for item in self.runs:
                 steps = getattr(item, next(iter(type(item).model_fields))).steps
-                start, end, step = map(int, steps.split("/"))
                 leadtimes = getattr(cfg, field)
-                unsupported = set(leadtimes) - set(range(start, end + 1, step))
+                produced = set(steps_in_minutes(steps))
+                unsupported = {lt for lt in leadtimes if lt * 60 not in produced}
                 if unsupported:
                     raise ValueError(
                         f"{label}.{field} contains {sorted(unsupported)} h which are not "

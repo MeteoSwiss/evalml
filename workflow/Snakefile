@@ -52,6 +52,7 @@ wildcard_constraints:
     showcase=r"[^/]+",
     run_id=r"[^/]+/[^/]+",
     init_time=r"\d{12}",
+    member=r"\d{3}",
 
 
 # prefer one rule because snakemake complains about ambiguous rules (same output)
