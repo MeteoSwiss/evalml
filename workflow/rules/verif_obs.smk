@@ -173,11 +173,12 @@ if config["mec"] is not None:
                     # Filter to only keep fields MEC needs. Extra fields (ccl, sdor, slor)
                     # with unusual level types cause MEC's GRIB scanner to crash.
                     MEC_FIELDS="sp/prmsl/u/v/t/q/z/2t/2d/10u/10v/lsm/tp"
+                    tmp_file="${{output_file}}.tmp"
 
                     if [[ "$lead" -eq 0 ]]; then
                         # Lead 0: only current field, no time-range variable needed
                         echo "Filtering $grib_file -> $output_file (lead $lead, valid at $ref_init)"
-                        grib_copy -w shortName=$MEC_FIELDS "$grib_file" "$output_file"
+                        grib_copy -w shortName=$MEC_FIELDS "$grib_file" "$tmp_file"
                     else
                         # Lead > 0: merge previous lead with current lead for time-range variables
                         prev_lead=$((lead - 6))
@@ -186,12 +187,16 @@ if config["mec"] is not None:
                         if [[ -e "$prev_grib" ]]; then
                             echo "Filtering+merging $prev_grib + $grib_file -> $output_file"
                             echo "  (lead $prev_lead valid at $(date -u -d "@$((src_epoch - prev_lead * 3600))" +"%Y%m%d%H%M"), lead $lead valid at $ref_init)"
-                            grib_copy -w shortName=$MEC_FIELDS "$prev_grib" "$grib_file" "$output_file"
+                            grib_copy -w shortName=$MEC_FIELDS "$prev_grib" "$grib_file" "$tmp_file"
                         else
                             echo "WARNING: previous lead file $prev_grib not found, using current lead only"
-                            grib_copy -w shortName=$MEC_FIELDS "$grib_file" "$output_file"
+                            grib_copy -w shortName=$MEC_FIELDS "$grib_file" "$tmp_file"
                         fi
                     fi
+
+                    # Fix step units: templates use minutes (0), MEC expects hours (1)
+                    grib_set -s indicatorOfUnitOfTimeRange=1 "$tmp_file" "$output_file"
+                    rm -f "$tmp_file"
                 done
             ) >{log} 2>&1
             """
