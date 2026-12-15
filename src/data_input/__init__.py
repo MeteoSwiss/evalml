@@ -1,5 +1,6 @@
 import json
 import logging
+import os
 import re
 import urllib.request
 from collections.abc import Iterable
@@ -458,12 +459,15 @@ def _fetch_icon_const_grib(model: str) -> Path:
             href = asset["href"]
             break
     LOG.info("Downloading %s constants to %s", model, cached)
-    tmp = cached.with_suffix(".tmp")
+    tmp = cached.with_name(cached.name + f".{os.getpid()}.tmp")
     try:
         urllib.request.urlretrieve(href, tmp)
         tmp.rename(cached)
     except Exception:
         tmp.unlink(missing_ok=True)
+        if cached.exists():
+            # Another parallel job already downloaded and renamed successfully.
+            return cached
         raise
     return cached
 
