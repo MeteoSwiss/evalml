@@ -39,7 +39,7 @@ runs:
       extra_requirements:
         - anemoi-datasets==0.5.35
         - git+https://github.com/MeteoSwiss/anemoi-plugins-meteoswiss@cc116a80c86346cb8de4449c1091bb2c6299a302
-        - git+https://github.com/ecmwf/anemoi-inference@88c1ec13632c570f246cc2580ce324e45f36a03b
+        - git+https://github.com/MeteoSwiss/anemoi-inference@3d1bd5a169fec4eecd527a86ff31192f5ffa7806 # feat/temporal-downscaler-boundary-overlap-on-88c1ec1 (window_boundary_overlap)
       forecaster:
         checkpoint: https://service.meteoswiss.ch/mlstore#/models/sruc-m-1-forecaster/versions/4
         config: resources/inference/configs/sgm-multidataset-forecaster-global-ich1-oper.yaml

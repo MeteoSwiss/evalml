@@ -1,4 +1,13 @@
-runner: temporal_downscaler
+runner:
+  temporal_downscaler:
+    # At window boundaries (multiples of the forecaster stride) both the forecaster and the
+    # downscaler produce output. Keep the forecaster's state (the downscaler's input) for the
+    # prognostics, and the downscaler's own prediction for diagnostics (tp: 1h aggregate).
+    # Diagnostics that are not model inputs always keep the prediction.
+    window_boundary_overlap:
+      default: input
+      overrides:
+        tp: prediction
 
 input:
   cutout:
@@ -141,55 +150,47 @@ output:
               mask: "lam_0/cutout_mask"
               as_slice: true
           # filters see the model name (tcc) with anemoi-inference <= 0.11.1 and the GRIB name (CLCT) from 0.11.2
-          - forward_transform_filter: # cloud cover fraction -> percent, before copy-prognostic
+          - forward_transform_filter: # cloud cover fraction -> percent
               rescale:
                 scale: 100
                 offset: 0
                 param: tcc
-          - forward_transform_filter: # cloud cover fraction -> percent, before copy-prognostic
+          - forward_transform_filter: # cloud cover fraction -> percent
               rescale:
                 scale: 100
                 offset: 0
                 param: CLCT
-          - forward_transform_filter: # cloud cover fraction -> percent, before copy-prognostic
+          - forward_transform_filter: # cloud cover fraction -> percent
               rescale:
                 scale: 100
                 offset: 0
                 param: lcc
-          - forward_transform_filter: # cloud cover fraction -> percent, before copy-prognostic
+          - forward_transform_filter: # cloud cover fraction -> percent
               rescale:
                 scale: 100
                 offset: 0
                 param: CLCL
-          - forward_transform_filter: # cloud cover fraction -> percent, before copy-prognostic
+          - forward_transform_filter: # cloud cover fraction -> percent
               rescale:
                 scale: 100
                 offset: 0
                 param: mcc
-          - forward_transform_filter: # cloud cover fraction -> percent, before copy-prognostic
+          - forward_transform_filter: # cloud cover fraction -> percent
               rescale:
                 scale: 100
                 offset: 0
                 param: CLCM
-          - forward_transform_filter: # cloud cover fraction -> percent, before copy-prognostic
+          - forward_transform_filter: # cloud cover fraction -> percent
               rescale:
                 scale: 100
                 offset: 0
                 param: hcc
-          - forward_transform_filter: # cloud cover fraction -> percent, before copy-prognostic
+          - forward_transform_filter: # cloud cover fraction -> percent
               rescale:
                 scale: 100
                 offset: 0
                 param: CLCH
           # here, the trimedge mask can be specified when available
-          # at overlap steps (multiples of the forecaster stride) replace the
-          # re-predicted prognostics with the forecaster's boundary values
-          - forward_transform_filter:
-              copy-prognostic-from-forecaster:
-                forecaster_path: forecaster/20*
-                common_leadtime: 6h
-                params_to_keep: [tp] # NOTE, if more diagnostics are added, update accordingly.
-                namer: *namer
 
     - grib:
         path: grib/ifs-{dateTime}_{step:03}.grib
@@ -204,12 +205,6 @@ output:
               inverse: true
           - assign_mask: # fill local/global overlapping points with nan
               mask: "global/cutout_mask"
-          - forward_transform_filter:
-              copy-prognostic-from-forecaster:
-                forecaster_path: forecaster/ifs*
-                common_leadtime: 6h
-                params_to_keep: [tp] # NOTE, if more diagnostics are added, update accordingly.
-                namer: *namer
         modifiers:
           - patches:
             - variable:
