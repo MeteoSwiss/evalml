@@ -9,6 +9,7 @@ import xarray as xr
 
 from data_input import (
     accumulate_from_hourly,
+    _compute_ensemble_mean,
     _disaggregate_accum,
     _collect_icon_archive_files,
     _disaggregated_and_derived_params,
@@ -738,3 +739,68 @@ def test_analysis_zarr_derives_upper_air_diagnostics_masked_below_ground(tmp_pat
         np.testing.assert_array_equal(
             truth[p].isel(time=0).isnull().values, [False, False, True, True]
         )
+
+
+# ---------------------------------------------------------------------------
+# _compute_ensemble_mean
+# ---------------------------------------------------------------------------
+
+
+def test_ensemble_mean_missing_pl_var_averaged_over_contributors():
+    """A pressure-level variable absent from some members is included in the
+    result and averaged only over the members that have it; a warning is logged."""
+    m1 = xr.Dataset({"T_2M": ("x", [280.0, 282.0]), "T_850": ("x", [265.0, 267.0])})
+    m2 = xr.Dataset({"T_2M": ("x", [284.0, 286.0])})  # no T_850
+
+    result = _compute_ensemble_mean([m1, m2], derive_params=[])
+
+    assert set(result.data_vars) == {"T_2M", "T_850"}
+    np.testing.assert_allclose(result["T_2M"].values, [282.0, 284.0])
+    np.testing.assert_allclose(result["T_850"].values, [265.0, 267.0])
+
+
+def test_ensemble_mean_missing_pl_var_logs_warning(caplog):
+    m1 = xr.Dataset({"T_2M": ("x", [280.0]), "T_850": ("x", [265.0])})
+    m2 = xr.Dataset({"T_2M": ("x", [284.0])})
+
+    with caplog.at_level("WARNING"):
+        _compute_ensemble_mean([m1, m2], derive_params=[])
+
+    assert "T_850" in caplog.text
+    assert "1 of 2" in caplog.text
+
+
+def test_ensemble_mean_sp_derived_per_member_then_averaged():
+    """SP_850 pre-derived per member is averaged as-is, not recomputed from
+    the mean wind (which would give a different, slightly lower value)."""
+    # m1: U=3,V=4 → SP=5;  m2: U=5,V=12 → SP=13;  per-member mean = 9
+    # from mean U=4,V=8: SP = sqrt(80) ≈ 8.94  (wrong)
+    m1 = xr.Dataset(
+        {"U_850": ("x", [3.0]), "V_850": ("x", [4.0]), "SP_850": ("x", [5.0])}
+    )
+    m2 = xr.Dataset(
+        {"U_850": ("x", [5.0]), "V_850": ("x", [12.0]), "SP_850": ("x", [13.0])}
+    )
+
+    result = _compute_ensemble_mean([m1, m2], derive_params=["SP_850"])
+
+    np.testing.assert_allclose(result["SP_850"].values, [9.0])
+
+
+def test_ensemble_mean_dd_from_mean_wind():
+    """DD_10M is derived from mean U/V after averaging, not averaged per member.
+    350° and 10° should give ~0° (FROM N), not 180° (FROM S)."""
+    angle = np.deg2rad(10.0)
+    # Wind FROM 350°: U = +sin(10°), V = -cos(10°)
+    # Wind FROM  10°: U = -sin(10°), V = -cos(10°)
+    # Mean U = 0, mean V = -cos(10°)  →  DD = 0° (FROM N)
+    m1 = xr.Dataset({"U_10M": ("x", [np.sin(angle)]), "V_10M": ("x", [-np.cos(angle)])})
+    m2 = xr.Dataset(
+        {"U_10M": ("x", [-np.sin(angle)]), "V_10M": ("x", [-np.cos(angle)])}
+    )
+
+    result = _compute_ensemble_mean([m1, m2], derive_params=["DD_10M"])
+
+    assert "DD_10M" in result.data_vars
+    dd = float(result["DD_10M"].values[0]) % 360
+    assert dd == pytest.approx(0.0, abs=1.0)

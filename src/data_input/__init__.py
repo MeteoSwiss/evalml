@@ -1663,6 +1663,65 @@ def _is_dd_param(param: str) -> bool:
     return param == "DD_10M" or (pl is not None and pl[0] == "DD")
 
 
+def _compute_ensemble_mean(
+    members_data: list[xr.Dataset],
+    derive_params: list[str],
+) -> xr.Dataset:
+    """Average member datasets using a running sum to bound peak memory.
+
+    Uses NaN-zero fill with a per-point finite-value count so that points or
+    lead times present in only some members are averaged over those members
+    rather than dropped (outer-join semantics).  Warns when any variable is
+    contributed by fewer than all loaded members.  DD parameters are derived
+    from the *mean* wind components after averaging so that the circular mean
+    is computed correctly (e.g. 350° + 10° → ~0°, not 180°).
+    """
+    n_loaded = len(members_data)
+    running_sum: dict[str, xr.DataArray] = {}
+    running_count: dict[str, xr.DataArray] = {}
+    n_contributors: dict[str, int] = {}
+
+    for ds in members_data:
+        for v in ds.data_vars:
+            da = ds[v]
+            finite = da.notnull()
+            if v not in running_sum:
+                running_sum[v] = da.fillna(0.0)
+                running_count[v] = finite.astype(np.float32)
+                n_contributors[v] = 1
+            else:
+                running_sum[v] = running_sum[v] + da.fillna(0.0)
+                running_count[v] = running_count[v] + finite.astype(np.float32)
+                n_contributors[v] += 1
+
+    for v, n in n_contributors.items():
+        if n < n_loaded:
+            LOG.warning(
+                "Partial ensemble mean for %s: contributed by %d of %d loaded members.",
+                v,
+                n,
+                n_loaded,
+            )
+
+    result = xr.Dataset(
+        {
+            v: running_sum[v] / running_count[v].where(running_count[v] > 0)
+            for v in running_sum
+        }
+    )
+
+    # DD is derived from mean wind components (mean-vector direction) rather
+    # than averaged per-member, so the circular mean is correct.
+    for _p in derive_params:
+        if not _is_dd_param(_p):
+            continue
+        _comps = derived_components(_p)
+        if _comps is not None and all(c in result.data_vars for c in _comps):
+            result = result.assign({_p: compute_derived(result, _p)})
+
+    return result
+
+
 def _load_icon_baseline_from_grib(
     root: Path,
     reftime: datetime,
@@ -1692,7 +1751,7 @@ def _load_icon_baseline_from_grib(
             "Computing ensemble mean over %d members: %s", len(member_ids), member_ids
         )
         # Params the caller actually wants: needed to know which diagnostics
-        # (surface and pressure-level) to derive per member before averaging.
+        # to derive per member before averaging.
         derive_params = requested_params if requested_params is not None else params
         members_data: list[xr.Dataset] = []
         for mid in member_ids:
@@ -1709,10 +1768,9 @@ def _load_icon_baseline_from_grib(
                 )
                 if "number" in ds.dims:
                     ds = ds.isel(number=0, drop=True)
-                # Derive non-DD diagnostics per member (both surface and
-                # pressure-level). DD is excluded: averaging angles as plain
-                # numbers gives wrong results (350° + 10° = 180° instead of 0°).
-                # It is derived from the mean wind components after averaging.
+                # Derive non-DD diagnostics per member. DD is excluded because
+                # averaging angles directly gives wrong circular means; it is
+                # derived from the mean wind components in _compute_ensemble_mean.
                 for _p in derive_params:
                     if _is_dd_param(_p):
                         continue
@@ -1731,25 +1789,7 @@ def _load_icon_baseline_from_grib(
                 f"No ensemble members could be loaded for {reftime} from {root}"
             )
         LOG.info("Ensemble mean computed over %d members.", len(members_data))
-        # Average each variable over the members that provide it. Members with
-        # missing pressure-level files only contribute to variables they have,
-        # so a single missing p-file does not drop those variables from the mean.
-        all_vars = sorted(set().union(*[set(m.data_vars) for m in members_data]))
-        result = xr.Dataset(
-            {
-                v: xr.concat(
-                    [m[v] for m in members_data if v in m.data_vars], dim="_member"
-                ).mean(dim="_member")
-                for v in all_vars
-            }
-        )
-        # Derive DD from mean wind components (mean-vector direction).
-        for _p in derive_params:
-            if not _is_dd_param(_p):
-                continue
-            _comps = derived_components(_p)
-            if _comps is not None and all(c in result.data_vars for c in _comps):
-                result = result.assign({_p: compute_derived(result, _p)})
+        result = _compute_ensemble_mean(members_data, derive_params)
     else:
         result = _load_forecast_data_from_grib(
             files=_collect_icon_archive_files(
