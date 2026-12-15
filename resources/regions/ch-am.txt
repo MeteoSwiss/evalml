@@ -1,0 +1,21 @@
+# Alpine Mountain Tops (from MOVERO predefined/surface-stations_ch-am.lst)
+ATT
+CIM
+CMA
+COV
+DIA
+EGH
+GEN
+GOR
+GUE
+JUN
+MLS
+MTR
+NAP
+NAS
+PIL
+PLF
+PMA
+SAE
+TIT
+WFJ

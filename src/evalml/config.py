@@ -636,6 +636,15 @@ class Stratification(BaseModel):
         None,
         description="Root directory where the region shapefiles are stored. Required when regions contains string entries.",
     )
+    station_lists_root: Optional[str] = Field(
+        None,
+        description=(
+            "Root directory for station-list region files (.txt). "
+            "Each file lists one station nat_abbr per line (lines starting with # are ignored). "
+            "When a region name is not predefined and no shapefile is found, "
+            "the name is resolved as {station_lists_root}/{name}.txt."
+        ),
+    )
 
     @field_validator("regions")
     @classmethod

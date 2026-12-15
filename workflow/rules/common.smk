@@ -1,4 +1,5 @@
 import logging
+import os
 import copy
 from datetime import datetime, timedelta
 import yaml
@@ -87,6 +88,20 @@ def parse_reference_times():
     return times
 
 
+def _read_station_list(path):
+    """Read a station-list file, returning a list of nat_abbr strings.
+
+    Blank lines and lines starting with ``#`` are ignored.
+    """
+    stations = []
+    with open(path) as fh:
+        for line in fh:
+            line = line.strip()
+            if line and not line.startswith("#"):
+                stations.append(line)
+    return stations
+
+
 def parse_regions():
     """Return a JSON list of region specs in config order.
 
@@ -98,11 +113,13 @@ def parse_regions():
 
     cfg = EXPERIMENT_CONFIG.get("stratification", {})
     root = cfg.get("root", "")
+    station_lists_root = cfg.get("station_lists_root", "")
+    log = logging.getLogger("snakemake")
     result = []
     for entry in cfg.get("regions", []):
         if isinstance(entry, str):
             if entry in PREDEFINED_REGIONS:
-                logging.getLogger("snakemake").info(
+                log.info(
                     "Region %s found among the predefined regions (rectangles in lon/lat).  The evaluation will happen on the bounding box %s",
                     entry,
                     PREDEFINED_REGIONS[entry],
@@ -110,9 +127,19 @@ def parse_regions():
                 result.append(
                     {"type": "bbox", "name": entry, "bbox": PREDEFINED_REGIONS[entry]}
                 )
+            elif station_lists_root and os.path.isfile(f"{station_lists_root}/{entry}.txt"):
+                path = f"{station_lists_root}/{entry}.txt"
+                stations = _read_station_list(path)
+                log.info(
+                    "Region %s resolved as station list (%d stations) from %s.",
+                    entry,
+                    len(stations),
+                    path,
+                )
+                result.append({"type": "station_list", "name": entry, "stations": stations})
             else:
                 path = f"{root}/{entry}.shp"
-                logging.getLogger("snakemake").info(
+                log.info(
                     "Region %s not found in the predefined regions. Will try to locate file %s.",
                     entry,
                     path,

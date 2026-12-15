@@ -546,3 +546,65 @@ def test_verify_wind_direction_thresholds_use_raw_forecast():
         region="all", station_group="all", source="fcst"
     )
     assert table.sel(contingency="fp_count").item() == 1  # 350 > 180, 10 is not
+
+
+# ---------------------------------------------------------------------------
+# station-list regions
+# ---------------------------------------------------------------------------
+
+
+def test_verify_station_list_region_selects_correct_stations():
+    """A station-list region masks by nat_abbr, not by coordinates."""
+    stations = ["AAA", "BBB", "CCC", "DDD"]
+    coords = _station_coords(len(stations)) | {"values": ("values", stations)}
+    # Forecast error: 10 at AAA and BBB, 0 at CCC and DDD
+    err = np.array([10.0, 10.0, 0.0, 0.0], dtype=np.float32)
+    fcst = xr.Dataset({"T_2M": ("values", err)}, coords=coords)
+    obs = xr.Dataset(
+        {"T_2M": ("values", np.zeros(len(stations), np.float32))}, coords=coords
+    )
+
+    regions = [
+        {"type": "bbox", "name": "all", "bbox": [1.5, 16, 43, 49.5]},
+        {"type": "station_list", "name": "mountain", "stations": ["AAA", "BBB"]},
+        {"type": "station_list", "name": "valley", "stations": ["CCC", "DDD"]},
+    ]
+    result = verify(fcst, obs, "fcst", "obs", regions=regions, num_workers=1)
+
+    bias = result["T_2M.BIAS"].sel(source="fcst", station_group="all")
+    assert bias.sel(region="all").item() == pytest.approx(5.0)
+    assert bias.sel(region="mountain").item() == pytest.approx(10.0)
+    assert bias.sel(region="valley").item() == pytest.approx(0.0)
+
+
+def test_verify_station_list_region_unknown_stations_ignored():
+    """Stations in the list but absent from the data are silently ignored."""
+    stations = ["AAA", "BBB"]
+    coords = _station_coords(len(stations)) | {"values": ("values", stations)}
+    fcst = xr.Dataset({"T_2M": ("values", [1.0, 2.0])}, coords=coords)
+    obs = xr.Dataset({"T_2M": ("values", [0.0, 0.0])}, coords=coords)
+
+    regions = [
+        {"type": "station_list", "name": "partial", "stations": ["AAA", "MISSING"]},
+    ]
+    result = verify(fcst, obs, "fcst", "obs", regions=regions, num_workers=1)
+
+    bias = result["T_2M.BIAS"].sel(region="partial", source="fcst", station_group="all")
+    assert bias.item() == pytest.approx(1.0)  # only AAA contributes
+
+
+def test_station_list_region_raises_on_gridded_truth():
+    """Station-list regions are invalid with gridded (y, x) truth."""
+    from verification import ShapefileSpatialAggregationMasks
+
+    lat, lon = np.meshgrid(
+        np.linspace(46.0, 47.0, 3), np.linspace(5.0, 10.0, 4), indexing="ij"
+    )
+    lon_da = xr.DataArray(lon, dims=("y", "x"))
+    lat_da = xr.DataArray(lat, dims=("y", "x"))
+
+    masks_obj = ShapefileSpatialAggregationMasks(
+        regions=[{"type": "station_list", "name": "mtn", "stations": ["AAA"]}]
+    )
+    with pytest.raises(ValueError, match="station-based truth"):
+        masks_obj.get_masks(lat_da, lon_da)
