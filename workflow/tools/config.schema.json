@@ -41,6 +41,7 @@
       "type": "object"
     },
     "BaselineConfig": {
+      "additionalProperties": false,
       "description": "Configuration for a single baseline to include in the verification.",
       "properties": {
         "label": {
