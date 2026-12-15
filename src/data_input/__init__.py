@@ -198,11 +198,7 @@ def mask_below_ground(ds: xr.Dataset, params: list[str]) -> xr.Dataset:
     ds = ds.copy()
     for p, level in pl_params.items():
         ds[p] = ds[p].where(ds["PS"] >= level * 100.0)
-        LOG.info(
-            "%s: %.1f%% of the points are below ground and masked.",
-            p,
-            100 * float(ds[p].isnull().mean() - ds["PS"].isnull().mean()),
-        )
+        LOG.debug("Masked %s where PS < %d hPa (level below ground).", p, level)
     return ds
 
 
@@ -1657,12 +1653,19 @@ def _load_INCA_baseline_from_netcdf(
     return merged[list(params)]
 
 
+def _is_dd_param(param: str) -> bool:
+    """True for wind-direction params (DD_10M, DD_850, …): circular, not plain-averaged."""
+    pl = parse_pressure_level_param(param)
+    return param == "DD_10M" or (pl is not None and pl[0] == "DD")
+
+
 def _load_icon_baseline_from_grib(
     root: Path,
     reftime: datetime,
     steps: list[int],
     params: list[str],
     member: str = "000",
+    requested_params: list[str] | None = None,
 ) -> xr.Dataset:
     """Load an ICON-CH1-EPS or ICON-CH2-EPS baseline from the operational GRIB archive.
 
@@ -1671,6 +1674,10 @@ def _load_icon_baseline_from_grib(
     - ``"median"``: load the pre-computed median member file from the archive
     - ``"control"`` or ``"000"``: load the control member
     - any 3-digit string (e.g. ``"001"``…): load that specific member
+
+    ``requested_params`` is the caller's original param list (before
+    ``get_grib_load_params`` expansion). It is used only for the ensemble-mean
+    path to know which diagnostics to derive per member.
     """
     if member == "control":
         member = "000"
@@ -1680,8 +1687,10 @@ def _load_icon_baseline_from_grib(
         LOG.info(
             "Computing ensemble mean over %d members: %s", len(member_ids), member_ids
         )
-        acc = None
-        n_loaded = 0
+        # Params the caller actually wants: needed to know which diagnostics
+        # (surface and pressure-level) to derive per member before averaging.
+        derive_params = requested_params if requested_params is not None else params
+        members_data: list[xr.Dataset] = []
         for mid in member_ids:
             try:
                 ds = _load_forecast_data_from_grib(
@@ -1696,7 +1705,13 @@ def _load_icon_baseline_from_grib(
                 )
                 if "number" in ds.dims:
                     ds = ds.isel(number=0, drop=True)
-                for _p in params:
+                # Derive non-DD diagnostics per member (both surface and
+                # pressure-level). DD is excluded: averaging angles as plain
+                # numbers gives wrong results (350° + 10° = 180° instead of 0°).
+                # It is derived from the mean wind components after averaging.
+                for _p in derive_params:
+                    if _is_dd_param(_p):
+                        continue
                     _comps = derived_components(_p)
                     if _comps is None:
                         continue
@@ -1704,16 +1719,33 @@ def _load_icon_baseline_from_grib(
                         c in ds.data_vars for c in _comps
                     ):
                         ds = ds.assign({_p: compute_derived(ds, _p)})
-                acc = ds if acc is None else acc + ds
-                n_loaded += 1
+                members_data.append(ds)
             except Exception as exc:
                 LOG.warning("Skipping member %s: %s", mid, exc)
-        if acc is None:
+        if not members_data:
             raise ValueError(
                 f"No ensemble members could be loaded for {reftime} from {root}"
             )
-        LOG.info("Ensemble mean computed over %d members.", n_loaded)
-        result = acc / n_loaded
+        LOG.info("Ensemble mean computed over %d members.", len(members_data))
+        # Average each variable over the members that provide it. Members with
+        # missing pressure-level files only contribute to variables they have,
+        # so a single missing p-file does not drop those variables from the mean.
+        all_vars = sorted(set().union(*[set(m.data_vars) for m in members_data]))
+        result = xr.Dataset(
+            {
+                v: xr.concat(
+                    [m[v] for m in members_data if v in m.data_vars], dim="_member"
+                ).mean(dim="_member")
+                for v in all_vars
+            }
+        )
+        # Derive DD from mean wind components (mean-vector direction).
+        for _p in derive_params:
+            if not _is_dd_param(_p):
+                continue
+            _comps = derived_components(_p)
+            if _comps is not None and all(c in result.data_vars for c in _comps):
+                result = result.assign({_p: compute_derived(result, _p)})
     else:
         result = _load_forecast_data_from_grib(
             files=_collect_icon_archive_files(
@@ -1853,6 +1885,11 @@ def load_forecast_data(
     else:
         LOG.info("Loading baseline forecasts from ICON GRIB archive...")
         ds = _load_icon_baseline_from_grib(
-            root, reftime, load_steps, load_params, member=member
+            root,
+            reftime,
+            load_steps,
+            load_params,
+            member=member,
+            requested_params=params,
         )
     return _disaggregated_and_derived_params(ds, steps, params)

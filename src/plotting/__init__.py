@@ -256,10 +256,14 @@ class StatePlotter:
                 warnings.filterwarnings(
                     "ignore", "The following kwargs were not used by contour"
                 )
+                # Replace NaN with the mean of finite values so that earthkit-plots
+                # auto-level computation only sees valid data. Masked triangles
+                # (missing=True) are not rendered regardless of their vertex values.
+                z = np.where(finite, field, np.nanmean(field))
                 subplot.tricontourf(
                     x=x,
                     y=y,
-                    z=field,
+                    z=z,
                     triangles=triang.triangles,
                     mask=missing if missing.any() else None,
                     style=style_to_use,

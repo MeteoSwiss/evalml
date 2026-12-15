@@ -143,6 +143,7 @@ def _(CMAP_DEFAULTS, ekp, score_map_config, symmetric_bias_map):
         cfg = score_map_config(param, score)
         if cfg is None and score == "BIAS":
             cfg = symmetric_bias_map(values)
+            cfg.setdefault("units", CMAP_DEFAULTS.get(param, {}).get("units", ""))
         elif cfg is None:
             cfg = CMAP_DEFAULTS.get(param, {})
         scale = cfg.get("scale", 1)
