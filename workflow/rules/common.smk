@@ -127,7 +127,9 @@ def parse_regions():
                 result.append(
                     {"type": "bbox", "name": entry, "bbox": PREDEFINED_REGIONS[entry]}
                 )
-            elif station_lists_root and os.path.isfile(f"{station_lists_root}/{entry}.txt"):
+            elif station_lists_root and os.path.isfile(
+                f"{station_lists_root}/{entry}.txt"
+            ):
                 path = f"{station_lists_root}/{entry}.txt"
                 stations = _read_station_list(path)
                 log.info(
@@ -136,7 +138,9 @@ def parse_regions():
                     len(stations),
                     path,
                 )
-                result.append({"type": "station_list", "name": entry, "stations": stations})
+                result.append(
+                    {"type": "station_list", "name": entry, "stations": stations}
+                )
             else:
                 path = f"{root}/{entry}.shp"
                 log.info(

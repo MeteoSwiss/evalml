@@ -179,9 +179,7 @@ class ShapefileSpatialAggregationMasks(SpatialAggregationMasks):
         return xr.DataArray(mask, coords=lon.coords, dims=lon.dims)
 
     @staticmethod
-    def _mask_from_station_list(
-        stations: list[str], lon: xr.DataArray
-    ) -> xr.DataArray:
+    def _mask_from_station_list(stations: list[str], lon: xr.DataArray) -> xr.DataArray:
         if "values" not in lon.dims:
             raise ValueError(
                 "Station-list regions require station-based truth (dimension 'values'). "
