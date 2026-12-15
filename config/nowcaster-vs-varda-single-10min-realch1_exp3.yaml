@@ -182,7 +182,7 @@ experiment:
     enabled: false
 
 locations:
-  output_root: output_exp4/
+  output_root: output_exp3/
 
 profile:
   executor: slurm
