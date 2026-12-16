@@ -1,0 +1,6 @@
+# Northern Mountains (from MOVERO predefined/surface-stations_ch-nm.lst)
+BAN
+HOE
+LAE
+ORO
+UEB

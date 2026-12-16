@@ -1,0 +1,7 @@
+# Jura Valleys (from MOVERO predefined/surface-stations_ch-jv.lst)
+BRL
+CDF
+CHB
+COY
+DEM
+FAH
