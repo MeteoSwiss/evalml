@@ -641,10 +641,12 @@ class Stratification(BaseModel):
         description=(
             "Root directory for station-list region files (.txt). "
             "Each file lists one station nat_abbr per line (lines starting with # are ignored). "
-            "When a region name is not predefined and no shapefile is found, "
-            "the name is resolved as {station_lists_root}/{name}.txt."
+            "Region names are resolved in order: predefined name, then "
+            "{station_lists_root}/{name}.txt, then {root}/{name}.shp."
         ),
     )
+
+    model_config = {"extra": "forbid"}
 
     @field_validator("regions")
     @classmethod
