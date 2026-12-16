@@ -2,7 +2,8 @@ runner:
   temporal_downscaler:
     # At window boundaries (multiples of the forecaster stride) both the forecaster and the
     # downscaler produce output. Keep the forecaster's state (the downscaler's input) for the
-    # prognostics, and the downscaler's own prediction for diagnostics (tp: 1h aggregate).
+    # prognostics, and the downscaler's own prediction for diagnostics (tp: its own precipitation,
+    # not the forecaster's; written accumulated from the forecast start).
     # Diagnostics that are not model inputs always keep the prediction.
     window_boundary_overlap:
       default: input
