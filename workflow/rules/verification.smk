@@ -36,6 +36,7 @@ rule verification_valid_mask_baseline:
     params:
         baseline_steps=lambda wc: BASELINE_CONFIGS[wc.baseline_id]["steps"],
         member=lambda wc: BASELINE_CONFIGS[wc.baseline_id].get("member", "000"),
+        lag_flag=lambda wc: baseline_lag_flag(wc.baseline_id),
         truth=config["truth"]["root"],
         mask_params=",".join(COMMON_POINTS_PARAMS),
     shell:
@@ -48,6 +49,7 @@ rule verification_valid_mask_baseline:
             --steps "{params.baseline_steps}" \
             --params "{params.mask_params}" \
             --member "{params.member}" \
+            {params.lag_flag} \
             --output {output} >{log} 2>&1
         """
 
@@ -108,6 +110,7 @@ rule verification_metrics_baseline:
     params:
         baseline_steps=lambda wc: BASELINE_CONFIGS[wc.baseline_id]["steps"],
         member=lambda wc: BASELINE_CONFIGS[wc.baseline_id].get("member", "000"),
+        lag_flag=lambda wc: baseline_lag_flag(wc.baseline_id),
         truth=config["truth"]["root"],
         truth_source_id=f"truth-{TRUTH_HASH}",
         regions=REGIONS,
@@ -137,6 +140,7 @@ rule verification_metrics_baseline:
             --threshold_dict "{params.threshold_dict}" \
             {params.holdout_flag} \
             --member "{params.member}" \
+            {params.lag_flag} \
             {params.lapse_rate_flag} \
             {params.valid_masks_flag} \
             --output {output} >{log} 2>&1
@@ -353,6 +357,7 @@ rule verification_scoremaps_baseline:
     params:
         baseline_steps=lambda wc: BASELINE_CONFIGS[wc.baseline_id]["steps"],
         member=lambda wc: BASELINE_CONFIGS[wc.baseline_id].get("member", "000"),
+        lag_flag=lambda wc: baseline_lag_flag(wc.baseline_id),
         reftimes=" ".join(t.strftime("%Y%m%d%H%M") for t in REFTIMES),
         truth=config["truth"]["root"],
     shell:
@@ -366,6 +371,7 @@ rule verification_scoremaps_baseline:
             --steps "{params.baseline_steps}" \
             --param {wildcards.param} \
             --member "{params.member}" \
+            {params.lag_flag} \
             --output {output} >{log} 2>&1
         """
 
@@ -443,6 +449,7 @@ rule verification_sal_baseline:
         runtime="60m",
     params:
         member=lambda wc: BASELINE_CONFIGS[wc.baseline_id].get("member", "000"),
+        lag_flag=lambda wc: baseline_lag_flag(wc.baseline_id),
         reftimes=" ".join(t.strftime("%Y%m%d%H%M") for t in REFTIMES),
         sal_args=_SAL_ARGS,
     shell:
@@ -455,6 +462,7 @@ rule verification_sal_baseline:
             --step {wildcards.leadtime} \
             --param {wildcards.param} \
             --member "{params.member}" \
+            {params.lag_flag} \
             {params.sal_args} \
             --output {output} >{log} 2>&1
         """

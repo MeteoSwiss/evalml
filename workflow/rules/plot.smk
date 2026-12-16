@@ -18,6 +18,9 @@ def _get_available_baselines(wc) -> list[dict[str, str]]:
         root = BASELINE_CONFIGS[baseline_id].get("root")
         steps = BASELINE_CONFIGS[baseline_id].get("steps")
         label = BASELINE_CONFIGS[baseline_id].get("label", baseline_id)
+        # plot_meteogram.py has no lag option: lagged baselines are left out.
+        if BASELINE_CONFIGS[baseline_id].get("lag"):
+            continue
         if root and Path(root).exists():
             baselines.append({"root": root, "steps": steps, "label": label})
     if not baselines:

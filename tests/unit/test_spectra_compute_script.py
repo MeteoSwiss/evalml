@@ -14,9 +14,10 @@ _spec.loader.exec_module(_script)
 def _run(monkeypatch, tmp_path, extra_args):
     calls = {}
 
-    def fake_load_forecast_data(root, reftime, steps, params, member="000"):
+    def fake_load_forecast_data(root, reftime, steps, params, member="000", lag=None):
         calls["steps"] = steps
         calls["member"] = member
+        calls["lag"] = lag
         return xr.Dataset()
 
     monkeypatch.setattr(_script, "load_forecast_data", fake_load_forecast_data)
@@ -62,3 +63,13 @@ def test_member_defaults_to_control(monkeypatch, tmp_path):
 def test_loads_only_requested_lead_times(monkeypatch, tmp_path):
     calls = _run(monkeypatch, tmp_path, [])
     assert calls["steps"] == [6, 24]
+
+
+def test_lag_is_passed_to_loader(monkeypatch, tmp_path):
+    calls = _run(monkeypatch, tmp_path, ["--lag", "3h"])
+    assert calls["lag"] == "3h"
+
+
+def test_lag_defaults_to_none(monkeypatch, tmp_path):
+    calls = _run(monkeypatch, tmp_path, [])
+    assert calls["lag"] is None

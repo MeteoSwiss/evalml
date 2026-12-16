@@ -103,6 +103,7 @@ def load_aligned_data(args, params: list[str]) -> tuple[xr.Dataset, xr.Dataset]:
         params,
         member=args.member,
         step_unit=step_unit,
+        lag=getattr(args, "lag", None),
     )
 
     LOG.info(
@@ -278,6 +279,11 @@ if __name__ == "__main__":
         type=str,
         default="000",
         help="Ensemble member to load: '000' for control, 'median' for the pre-computed median, 'mean' to average all members, or any 3-digit member ID.",
+    )
+    parser.add_argument(
+        "--lag",
+        default=None,
+        help="Use the baseline run started this long before each init (e.g. '3h'), relabelled as a forecast from the init (default: none).",
     )
     parser.add_argument(
         "--valid_masks",

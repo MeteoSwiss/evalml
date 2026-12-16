@@ -232,7 +232,12 @@ def main(args: Namespace) -> None:
         src_root = args.baseline_root if args.baseline_root else grib_dir
         try:
             fcst = load_forecast_data(
-                src_root, reftime, [args.step], [args.param], member=args.member
+                src_root,
+                reftime,
+                [args.step],
+                [args.param],
+                member=args.member,
+                lag=args.lag,
             )
         except Exception as exc:
             raise RuntimeError(
@@ -465,6 +470,11 @@ if __name__ == "__main__":
             "operational GRIB archive, or an INCA NetCDF archive). Requires "
             "--reftimes."
         ),
+    )
+    parser.add_argument(
+        "--lag",
+        default=None,
+        help="Use the baseline run started this long before each init (e.g. '3h'), relabelled as a forecast from the init (default: none).",
     )
     parser.add_argument(
         "--member",

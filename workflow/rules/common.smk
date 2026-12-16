@@ -312,6 +312,13 @@ def collect_all_baselines():
     return baselines
 
 
+def baseline_lag_flag(baseline_id: str) -> str:
+    """`--lag <lag>` for a baseline with a `lag` (run from init - lag, relabelled as a
+    forecast from the init), else nothing."""
+    lag = BASELINE_CONFIGS[baseline_id].get("lag")
+    return f'--lag "{lag}"' if lag else ""
+
+
 def resolve_reference_id(label: str) -> str:
     """Resolve a scorecard reference label to its participant ID.
 
@@ -416,6 +423,10 @@ def run_specific_hash(run_config: dict, model_type: str) -> str:
 def baseline_hash(baseline_config: dict) -> str:
     """Hash of fields that determine baseline identity (excludes display/legacy metadata)."""
     cfg = {k: v for k, v in baseline_config.items() if k not in BASELINE_HASH_EXCLUDE}
+    # An unset lag (None after model_dump) is left out, so that baselines without a
+    # lag keep the ids (and output paths) they had before the option existed.
+    if cfg.get("lag") is None:
+        cfg.pop("lag", None)
     return generate_json_hash(cfg)
 
 

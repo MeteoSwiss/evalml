@@ -265,6 +265,19 @@ class BaselineConfig(BaseModel):
             "(e.g. ..._median06h). Ensure the baseline data files match the aggregation period."
         ),
     )
+    lag: Optional[str] = Field(
+        None,
+        description=(
+            "Use the run started this long before each init time (e.g. '3h'; a bare "
+            "integer is hours), relabelled as a forecast from the init: lead time s is "
+            "step s + lag of that run, valid at the same time, so 'steps' stay the lead "
+            "times to score. For a fair comparison with a model started from that run "
+            "(e.g. a nowcaster fed by the ICON run from init - 3 h). The archive must "
+            "hold the lagged runs and steps up to the last lead time + lag. Not used by "
+            "the showcase meteograms. Omit for the run from the init time itself."
+        ),
+        pattern=r"^\s*\d+\s*[hm]?\s*$",
+    )
 
 
 class TruthConfig(BaseModel):

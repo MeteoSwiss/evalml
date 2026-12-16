@@ -66,5 +66,10 @@ if __name__ == "__main__":
         default="000",
         help="Ensemble member to load (see verification_metrics.py).",
     )
+    parser.add_argument(
+        "--lag",
+        default=None,
+        help="Use the baseline run started this long before each init (e.g. '3h'), relabelled as a forecast from the init (default: none).",
+    )
     parser.add_argument("--output", type=Path, required=True, help="Output NetCDF.")
     main(parser.parse_args())

@@ -394,10 +394,16 @@ rule inference_execute:
             export -f _run_inference
             export METRICS_DIR={params.workdir}
 
-            srun \
+            # A batch job, not a blocking srun from this (login) node: when an srun has to
+            # queue, the allocation is later granted but the step never starts (the job
+            # fails after ~10 s) and the srun client hangs forever. sbatch --wait only
+            # polls the job state and returns its exit code. The step is launched from
+            # inside the allocation, where the uenv mounted by sbatch is inherited.
+            JOB_OUT="$METRICS_DIR/slurm-inference.out"
+            rc=0
+            sbatch --wait \
                 --job-name=anemoi-inference \
                 --uenv={params.env_path}:/user-environment \
-                --unbuffered \
                 {params.account_flag} \
                 --partition={resources.slurm_partition} \
                 --cpus-per-task={resources.cpus_per_task} \
@@ -405,7 +411,10 @@ rule inference_execute:
                 --time={resources.runtime} \
                 --gres={resources.gres} \
                 --ntasks={resources.ntasks} \
-                bash -c '_run_inference'
+                --output="$JOB_OUT" \
+                --wrap "srun --unbuffered bash -c _run_inference" || rc=$?
+            cat "$JOB_OUT" 2>/dev/null || true
+            [ "$rc" -eq 0 ] || {{ echo "inference batch job failed (exit $rc)"; exit "$rc"; }}
 
             # Post-job: collect Slurm CPU/memory accounting once sacct catches up
             if [ -f "$METRICS_DIR/slurm_job_id" ]; then

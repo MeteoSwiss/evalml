@@ -24,6 +24,11 @@ def main():
     ap.add_argument("--truth", help="Truth zarr root (use instead of --forecast).")
     ap.add_argument("--reftime", required=True)
     ap.add_argument(
+        "--lag",
+        default=None,
+        help="Use the baseline run started this long before each init (e.g. '3h'), relabelled as a forecast from the init (default: none).",
+    )
+    ap.add_argument(
         "--member",
         default="000",
         help="Baseline ensemble member: '000' for control, 'median', 'mean', or a 3-digit ID.",
@@ -74,7 +79,12 @@ def main():
             ds = ds.assign_coords(step=("time", steps_h)).swap_dims({"time": "step"})
     else:
         ds = load_forecast_data(
-            Path(args.forecast), reftime, lead_times, params, member=args.member
+            Path(args.forecast),
+            reftime,
+            lead_times,
+            params,
+            member=args.member,
+            lag=args.lag,
         )
 
     result = compute_source_spectra(ds, variables, lead_times, args.method, args.label)

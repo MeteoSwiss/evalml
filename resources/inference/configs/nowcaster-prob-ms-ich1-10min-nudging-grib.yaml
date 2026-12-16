@@ -1,0 +1,133 @@
+# anemoi-inference config for the probabilistic multistep nowcasters of varda-nowcaster-prob-ms
+# (10-min steps, inputs at -1h/-10m/0h), reading raw ICON GRIB files (as in operations), with
+# the three input times nudged toward station observations after quality control.
+#
+# Same as nowcaster-prob-ms-ich1-10min-nudging.yaml, except that the time-varying inputs come
+# from GRIB files instead of the anemoi dataset (the constant forcings still come from the
+# checkpoint's test split):
+#   - `path` must hold, for the three input times, T_2M, TD_2M, U_10M, V_10M, PS, PMSL, T_G,
+#     CLCT, CAPE_MU, CLCL, CLCM, CLCH, and TOT_PREC (total since the run start) at the input
+#     times and 10 min before each of them (e.g. 01:50, 02:00, 02:40, 02:50, 03:00 for a
+#     03:00 start), from the same run. grib-deaccumulate turns TOT_PREC into TOT_PREC_10M.
+#   - ICON GRIB must be decoded with the COSMO eccodes definitions (evalml sets
+#     ECCODES_DEFINITION_PATH), so that the fields carry ICON shortNames.
+#   - The namer rules give the cloud-cover and CAPE fields (stored on levels) the names the
+#     model expects.
+# Checked on REA-L-CH1 extracted from its FDB for 2024-01-01T03:00: the inputs match the
+# anemoi dataset to float32 rounding, TOT_PREC_10M exactly.
+#
+# evalml overrides `checkpoint`, `date` and `lead_time`.
+lead_time: 6h
+output_frequency: 10m
+
+input:
+  grib-deaccumulate:
+    path: realch1-grib/*.grib # relative to the working directory
+    accumulations:
+      TOT_PREC_10M:
+        source: TOT_PREC
+        period: 10m
+    namer:
+      rules:
+        - - shortName: CAPE_MU
+          - CAPE_MU
+        - - shortName: CLCL
+          - CLCL
+        - - shortName: CLCM
+          - CLCM
+        - - shortName: CLCH
+          - CLCH
+    pre_processors:
+      - forward_transform_filter:
+          per_valid_time:
+            max_workers: 3 # one per input time
+            filters:
+              - retrieve_observation:
+                  obs_path: observation/nudging_station_obs_raw_{valid_time:%Y%m%d%H%M}.parquet
+                  jretrieve_src_path: /scratch/mch/llanzila/forecaster-10min/evalml/src
+                  retrieval_bbox: [45.7, 48.0, 5.8, 10.8]
+                  variables: [T_2M, TD_2M, U_10M, V_10M, TOT_PREC, PMSL, PS, VMAX_10M, T_G]
+                  use_limitation: 40
+                  run_mode: "devt"
+              - clean_observation:
+                  obs_path_in: observation/nudging_station_obs_raw_{valid_time:%Y%m%d%H%M}.parquet
+                  obs_path_out: observation/nudging_station_obs_{valid_time:%Y%m%d%H%M}.parquet
+                  config_file: resources/qc/clean_observation_config.yaml
+                  icon_orog_file: /scratch/mch/icontest/testing-input-data/c2sm/icon-1/external_parameter_icon_grid_0001_R19B08_mch.nc
+              - nudge_toward_observation:
+                  obs_path: observation/nudging_station_obs_{valid_time:%Y%m%d%H%M}.parquet
+                  holdout_station_file: holdout_stations.csv # staged by evalml from experiment.station_holdout
+                  nudge_variables: [T_2M, TD_2M, U_10M, V_10M, PMSL, PS]
+                  icon_orog_file: /scratch/mch/icontest/testing-input-data/c2sm/icon-1/external_parameter_icon_grid_0001_R19B08_mch.nc
+                  d_eff_file: /scratch/mch/llanzila/sruc/aux_files/d_eff_cache_domain_maxdist50km_nbar50x3_bw1500m_elev50_elevdiff100_nsta1939.nc
+                  weight_power: 2.0
+                  max_dist: 50000.0
+                  use_reliability_check: true
+                  number_of_std: 5.0
+                  reliability_min_dist_frac: 0.03
+                  write_diagnostics: true
+                  diagnostics_dir: nudging_diagnostics
+                  run_mode: "devt"
+
+# In ICON GRIB, CAPE_MU and the cloud-cover layers are stored on levels (CLCL on 800, CLCM on
+# pressure level 400, CLCH on 0); the model (like the anemoi dataset) treats them as surface
+# fields. The namer rules above give them their surface names; this skips the level check.
+check_variables_compatibility:
+  ignore_type_of_level: [CAPE_MU, CLCL, CLCM, CLCH]
+
+# Without this, the constant forcings would come from the input above (and go through the
+# nudging chain again).
+constant_forcings:
+  test:
+    use_original_paths: true
+
+# One ensemble member per run (the model is an ensemble model with a noise injector):
+# a fixed seed makes reruns reproducible.
+seed: 0
+allow_nans: true
+
+# Step 0 holds only the constant forcings: FIS gives evalml the model orography for the
+# lapse-rate correction. The prognostics are left out of the initial state so that the
+# precipitation accumulated before the initial time (an input) is not added to the totals.
+write_initial_state: true
+initial_state_categories:
+  - constant_forcings
+
+# Top-level post-processors run on every 10-min step: TOT_PREC_10M becomes the total since
+# the start of the forecast (kg m-2).
+post_processors:
+  - accumulate_from_start_of_forecast:
+      accumulations:
+        - TOT_PREC_10M
+
+output:
+  grib:
+    path: grib/{date}{time:04}_{step:03}.grib
+    encoding:
+      typeOfGeneratingProcess: 2
+      centre: lssw
+      # Steps (and accumulation windows) in minutes: hours cannot encode +10 min.
+      stepUnits: m
+    templates:
+      samples: resources/templates_index_icon_nowcaster.yaml
+    # Left out: VMAX_10M (a 10-min maximum, whose sub-hourly start step GRIB cannot encode)
+    # and LPI (no GRIB template).
+    variables:
+      - FIS
+      - T_2M
+      - TD_2M
+      - U_10M
+      - V_10M
+      - PS
+      - PMSL
+      - T_G
+      - CLCT
+      - CLCL
+      - CLCM
+      - CLCH
+      - CAPE_MU
+      - TOT_PREC_10M
+    modifiers:
+      - patches:
+          - variable:
+              TOT_PREC_10M: {shortName: TOT_PREC}

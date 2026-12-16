@@ -1754,8 +1754,16 @@ def load_forecast_data(
     params: list[str],
     member: str = "000",
     step_unit: str = "h",
+    lag: str | None = None,
 ) -> xr.Dataset:
     """Load forecast data from GRIB files or an ICON archive.
+
+    ``lag`` (e.g. '3h', '30m'; None or '0h' for none) uses the forecast started that
+    long before ``reftime``, relabelled as a forecast from ``reftime``: lead time s is
+    step s + lag of the earlier run, valid at the same time. Accumulation windows
+    (TOT_PREC1, TOT_PREC6, ...) are taken from the earlier run over the same valid
+    times; a plain cumulative TOT_PREC is still counted from the earlier run's start.
+    See :func:`load_lagged_forecast_data`.
 
     Handles derived and aggregated params transparently:
     - ``SP_10M``, ``DD_10M``, ``RELHUM_2M``, ``TW_2M`` and ``TOT_SNOW`` are read
@@ -1773,6 +1781,10 @@ def load_forecast_data(
     ``steps`` are counted in ``step_unit``: hours ('h') or, for ML GRIB output
     written with minute steps (``stepUnits: m``, files ``…_010.grib``), minutes ('m').
     """
+    if parse_lag_minutes(lag):
+        return load_lagged_forecast_data(
+            root, reftime, steps, params, lag, member=member, step_unit=step_unit
+        )
     root = Path(root)
     load_params = get_grib_load_params(params)
     load_steps = get_steps(steps, params, step_unit)
@@ -1818,3 +1830,72 @@ def load_forecast_data(
             root, reftime, load_steps, load_params, member=member
         )
     return _disaggregated_and_derived_params(ds, steps, params, step_unit)
+
+
+def parse_lag_minutes(lag: str | None) -> int:
+    """A baseline lag ('3h', '30m', '0h'; a bare integer is hours) in minutes; 0 for None."""
+    if lag is None or str(lag).strip() == "":
+        return 0
+    m = re.fullmatch(r"\s*(\d+)\s*([hm]?)\s*", str(lag))
+    if m is None:
+        raise ValueError(f"Expected a lag like '3h' or '30m', got {lag!r}")
+    return int(m.group(1)) * STEP_UNITS[m.group(2) or "h"]
+
+
+def load_lagged_forecast_data(
+    root,
+    reftime: datetime,
+    steps: list[int],
+    params: list[str],
+    lag: str,
+    member: str = "000",
+    step_unit: str = "h",
+) -> xr.Dataset:
+    """Load the forecast started ``lag`` before ``reftime`` as a forecast from ``reftime``.
+
+    Reads the run from ``reftime - lag`` at steps ``s + lag`` (aggregation windows and
+    derived params computed there, over the same valid times), then shifts ``step``
+    back by ``lag`` and ``forecast_reference_time`` forward by ``lag``. ``valid_time``
+    is unchanged, so the forecast pairs with the truth at the same times as an
+    unlagged one. For baseline archives (ICON, INCA), which are found by reference
+    time; ML GRIB output lives in one directory per init and is not supported.
+    """
+    lag_min = parse_lag_minutes(lag)
+    lag_steps, rest = divmod(lag_min, STEP_UNITS[step_unit])
+    if rest:
+        raise ValueError(
+            f"Lag {lag!r} is not a whole number of steps in '{step_unit}'."
+        )
+    if any(Path(root).glob("*.grib")):
+        raise ValueError(
+            f"A lag is only supported for baseline archives, not for ML GRIB output "
+            f"({root})."
+        )
+    lag_td = np.timedelta64(lag_min, "m").astype("timedelta64[ns]")
+    lagged_reftime = reftime - timedelta(minutes=lag_min)
+    LOG.info(
+        "Lag %s: using the run from %s at steps %s (%s) as the forecast from %s.",
+        lag,
+        lagged_reftime,
+        [s + lag_steps for s in steps],
+        step_unit,
+        reftime,
+    )
+    ds = load_forecast_data(
+        root,
+        lagged_reftime,
+        [s + lag_steps for s in steps],
+        params,
+        member=member,
+        step_unit=step_unit,
+    )
+    ds = ds.assign_coords(step=ds["step"] - lag_td)
+    if "forecast_reference_time" in ds.coords:
+        ds = ds.assign_coords(
+            forecast_reference_time=ds["forecast_reference_time"] + lag_td
+        )
+    ds.attrs["lag"] = (
+        f"run from {np.datetime64(lagged_reftime, 'm')} used as a forecast from "
+        f"{np.datetime64(reftime, 'm')} (lag {lag})"
+    )
+    return ds

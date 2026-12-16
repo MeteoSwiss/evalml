@@ -609,7 +609,12 @@ def test_collect_ml_grib_files_minute_steps(tmp_path):
     output keeps the plain or zero-padded names."""
     from data_input import _collect_ml_grib_files
 
-    for name in ["20240101300_0m", "20240101300_10m", "20240101300_60m", "20240101300_1"]:
+    for name in [
+        "20240101300_0m",
+        "20240101300_10m",
+        "20240101300_60m",
+        "20240101300_1",
+    ]:
         (tmp_path / f"{name}.grib").touch()
 
     minutes = _collect_ml_grib_files(tmp_path, [0, 10, 60], step_unit="m")
@@ -750,3 +755,55 @@ def test_hourly_dataset_truth_minute_steps(tmp_path):
     t2m = truth["T_2M"].isel(values=0).values
     np.testing.assert_allclose(t2m[[5, 11]], [271.0, 272.0])
     assert np.isnan(np.delete(t2m, [5, 11])).all()
+
+
+def test_parse_lag_minutes():
+    from data_input import parse_lag_minutes
+
+    assert parse_lag_minutes(None) == 0
+    assert parse_lag_minutes("0h") == 0
+    assert parse_lag_minutes("3h") == 180
+    assert parse_lag_minutes("3") == 180
+    assert parse_lag_minutes("30m") == 30
+    with pytest.raises(ValueError):
+        parse_lag_minutes("3d")
+
+
+def test_lagged_forecast_is_relabelled(monkeypatch, tmp_path):
+    """The run from init - lag at steps s + lag becomes the forecast from init at s."""
+    import data_input
+
+    seen = {}
+    orig = data_input.load_forecast_data
+
+    def fake_inner(root, reftime, steps, params, member="000", step_unit="h", lag=None):
+        if lag:
+            return orig(root, reftime, steps, params, member, step_unit, lag)
+        seen.update(reftime=reftime, steps=steps)
+        frt = np.datetime64(reftime, "ns")
+        td = np.array([np.timedelta64(s, "h") for s in steps]).astype("timedelta64[ns]")
+        return xr.Dataset(
+            {
+                "T_2M": (
+                    ("forecast_reference_time", "step"),
+                    [[float(s) for s in steps]],
+                )
+            },
+            coords={
+                "forecast_reference_time": [frt],
+                "step": td,
+                "valid_time": (("forecast_reference_time", "step"), [frt + td]),
+            },
+        )
+
+    monkeypatch.setattr(data_input, "load_forecast_data", fake_inner)
+    init = datetime(2024, 10, 1, 12)
+    ds = data_input.load_lagged_forecast_data(tmp_path, init, [1, 6], ["T_2M"], "3h")
+    assert seen == {"reftime": datetime(2024, 10, 1, 9), "steps": [4, 9]}
+    assert list(ds.step.values) == [np.timedelta64(1, "h"), np.timedelta64(6, "h")]
+    assert ds.forecast_reference_time.values[0] == np.datetime64("2024-10-01T12:00")
+    assert list(ds.valid_time.values[0]) == [
+        np.datetime64("2024-10-01T13:00"),
+        np.datetime64("2024-10-01T18:00"),
+    ]
+    assert list(ds.T_2M.values[0]) == [4.0, 9.0]
