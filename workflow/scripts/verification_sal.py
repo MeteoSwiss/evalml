@@ -186,7 +186,12 @@ def main(args: Namespace) -> None:
             src_root = src_root / "grib" if (src_root / "grib").is_dir() else src_root
 
         fcst = load_forecast_data(
-            src_root, reftime, [args.step], [args.param], member=args.member
+            src_root,
+            reftime,
+            [args.step],
+            [args.param],
+            member=args.member,
+            lag=args.lag,
         )
         fcst = fcst.sel(step=np.timedelta64(args.step, "h"))
         truth_ds = load_truth_data(
@@ -255,6 +260,11 @@ if __name__ == "__main__":
     )
     parser.add_argument("--run_root", type=Path, help="output/data/runs/<run_id>.")
     parser.add_argument("--baseline_root", type=Path, help="Baseline archive root.")
+    parser.add_argument(
+        "--lag",
+        default=None,
+        help="Use the baseline run started this long before each init (e.g. '3h'), relabelled as a forecast from the init (default: none).",
+    )
     parser.add_argument(
         "--member", default="000", help="ICON baseline: '000', 'median', 'mean', NNN."
     )

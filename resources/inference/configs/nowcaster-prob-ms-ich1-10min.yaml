@@ -1,0 +1,70 @@
+# anemoi-inference config for the probabilistic multistep nowcasters of varda-nowcaster-prob-ms
+# (offset-forecaster task on REA-L-CH1, ICON-CH1 grid, 10-min steps: inputs at -1h/-10m/0h,
+# outputs +10m..+1h per call, rolled out by 1 h). Needs anemoi-inference with offset-forecaster
+# support (ecmwf/anemoi-inference main, >= 12ac213).
+#
+# evalml overrides `checkpoint`, `date` and `lead_time`.
+#
+# 10-min variant of nowcaster-prob-ms-ich1.yaml: every 10-min state is written, with GRIB
+# steps in minutes (stepUnits: m), so files are named {date}{time}_10m.grib ... _360m.grib.
+# Needs anemoi-inference with sub-hourly GRIB steps (lclanzi/anemoi-inference
+# feat/subhourly-grib-steps, on top of 12ac213).
+lead_time: 6h
+output_frequency: 10m
+
+# Initial conditions and forcings from the checkpoint's test split
+# (varda-realch1-fdb-1km-2014-2025-10m-sfc-v1.zarr, 2024 onwards).
+input:
+  test:
+    use_original_paths: true
+
+# One ensemble member per run (the model is an ensemble model with a noise injector):
+# a fixed seed makes reruns reproducible.
+seed: 0
+allow_nans: true
+
+# Step 0 holds only the constant forcings: FIS gives evalml the model orography for the
+# lapse-rate correction. The prognostics are left out of the initial state so that the
+# precipitation accumulated before the initial time (an input) is not added to the totals.
+write_initial_state: true
+initial_state_categories:
+  - constant_forcings
+
+# Top-level post-processors run on every 10-min step: TOT_PREC_10M becomes the total since
+# the start of the forecast (kg m-2).
+post_processors:
+  - accumulate_from_start_of_forecast:
+      accumulations:
+        - TOT_PREC_10M
+
+output:
+  grib:
+    path: grib/{date}{time:04}_{step:03}.grib
+    encoding:
+      typeOfGeneratingProcess: 2
+      centre: lssw
+      # Steps (and accumulation windows) in minutes: hours cannot encode +10 min.
+      stepUnits: m
+    templates:
+      samples: resources/templates_index_icon_nowcaster.yaml
+    # Left out: VMAX_10M (a 10-min maximum, whose sub-hourly start step GRIB cannot encode)
+    # and LPI (no GRIB template).
+    variables:
+      - FIS
+      - T_2M
+      - TD_2M
+      - U_10M
+      - V_10M
+      - PS
+      - PMSL
+      - T_G
+      - CLCT
+      - CLCL
+      - CLCM
+      - CLCH
+      - CAPE_MU
+      - TOT_PREC_10M
+    modifiers:
+      - patches:
+          - variable:
+              TOT_PREC_10M: {shortName: TOT_PREC}

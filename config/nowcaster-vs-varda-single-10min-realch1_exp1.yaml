@@ -1,0 +1,197 @@
+# yaml-language-server: $schema=../workflow/tools/config.schema.json
+description: |
+  The 10-min nowcaster nowcaster_prob_ms_rollout2 next to Varda-single (forecaster icy-lake,
+  stage 3a, with the temporal downscaler balmy-crest, stage 3), verified against the REA-L-CH1
+  reanalysis at 10-min frequency (varda-realch1-fdb-1km-2014-2025-10m-sfc-v1) over the test
+  period of all three models (2024). The nowcaster is scored every 10 min (+10 min ... +6 h),
+  Varda-single, INCA and ICON-CH1 every hour (+1 ... +6 h).
+  Both ML models start from the reanalysis they were trained on (the nowcaster from REA-L-CH1,
+  Varda-single from REA-L-CH1 cut into ERA5), not from operational analyses.
+  Caveat: REA-L-CH1 is the training target and the initial state of both ML models, so this
+  truth favours them over INCA and ICON-CH1.
+
+config_label: nowcaster-vs-varda-single-10min-realch1
+
+# Inits must suit every participant: Varda-single reads ERA5 every 6 h (00, 06, 12, 18 UTC), the
+# ICON-CH1-EPS runs are every 3 h. Keep the start on 00/06/12/18 and the frequency a multiple of
+# 6 h (30h rotates through all four init hours).
+# Start: the -6h input of Varda-single (00:00) must be inside 2024.
+# End: ERA5 ends on 2024-12-31T18:00, and the downscaler reads constant forcings up to +6 h.
+dates:
+  start: 2024-01-01T06:00
+  end: 2024-12-31T00:00
+  frequency: 102h
+
+runs:
+  # Same forecaster block as nowcaster-prob-ms-rollout2-10min-realch1.yaml.
+  - forecaster:
+      checkpoint: /scratch/mch/miccatta/anemoi-outputs/checkpoint_nowcaster_prob_ms_rollout2/9ac8eb20a6f94115a9f5724a2f140de1/inference-last.ckpt
+      label: nowcaster-prob-ms-rollout2
+      # Every 10 min up to 6 h. Lead 0 is skipped: no forecast is written there (only the
+      # orography). The inference config writes GRIB steps in minutes (stepUnits: m).
+      steps: 10m/360m/10m
+      config: resources/inference/configs/nowcaster-prob-ms-ich1-10min.yaml
+      members: 1
+      # The checkpoint was trained from editable installs (file:// sources): pin the commits of
+      # the training workspace (varda-nowcaster-prob-ms/packages). anemoi-inference: 12ac213
+      # plus sub-hourly GRIB steps (lclanzi/anemoi-inference feat/subhourly-grib-steps).
+      extra_requirements:
+        - anemoi-datasets==0.5.48
+        - git+https://github.com/lclanzi/anemoi-inference.git@ea2569664e4423db55a9a3c9955f9744bcbe544c
+        - git+https://github.com/MeteoSwiss/anemoi-core.git@9fe7d275f008eb146ac2495d28521d4d5f3f57bb#subdirectory=models # tag icon-nowcaster/v1
+        - git+https://github.com/MeteoSwiss/anemoi-core.git@9fe7d275f008eb146ac2495d28521d4d5f3f57bb#subdirectory=graphs
+      inference_resources:
+        gpu: 1
+        runtime: 30m
+
+  # Varda-single: forecaster icy-lake (6-h steps) and temporal downscaler balmy-crest (1-h
+  # steps), both from the model registry (/store_new/mch/msopr/ml/models). Run over 6 h only.
+  # Requirements as in the registered experiment rc-cloud-skt-eval-2025-04-2026-03 (warm-mesa +
+  # balmy-crest): icy-lake was trained with the same anemoi commits as warm-mesa.
+  - temporal_downscaler:
+      checkpoint: balmy-crest
+      label: Varda-single-icy-lake
+      steps: 0/6/1
+      config: resources/inference/configs/sgm-temporal-downscaler-global_trimedge_multi-realch1.yaml
+      inference_resources: # ~150 GB per downscaler: more than 2 per node get OOM-killed
+        cpus_per_task: 64
+        mem_mb_per_cpu: 3000
+        runtime: 60m
+      extra_requirements:
+        - anemoi-datasets==0.5.35
+        - git+https://github.com/ecmwf/anemoi-inference.git@88c1ec13632c570f246cc2580ce324e45f36a03b
+        - git+https://github.com/MeteoSwiss/anemoi-plugins-meteoswiss.git@e5f95f3eb7b8907407faa7ac2e2771c1d7fe5aa4
+      forecaster:
+        checkpoint: icy-lake
+        config: resources/inference/configs/sgm-multidataset-forecaster-global-realch1.yaml
+        steps: 0/6/6
+        extra_requirements:
+          - earthkit-utils<0.2.0
+          - earthkit-data<0.19.0
+          - anemoi-inference==0.11.1
+
+  # INCA nowcast: the operational reference for nowcasting (hourly). Its 1-km LV95 grid is
+  # mapped onto the truth's ICON-CH1 grid.
+  - baseline:
+      label: INCA
+      root: /store_new/mch/msclim/INCA
+      steps: 1/6/1
+
+  # ICON-CH1-EPS control member, from the operational archive (hourly output, runs every 3 h).
+  - baseline:
+      label: ICON-CH1-ctrl
+      root: /store_new/mch/msopr/osm/ICON-CH1-EPS
+      steps: 1/6/1
+      member: "000"
+
+# REA-L-CH1 reanalysis every 10 min on the ICON-CH1 grid (an anemoi dataset). Every 10 min for
+# the nowcaster and every hour for the others. TOT_PREC_10M (kg m-2) gives TOT_PREC10MIN
+# directly and TOT_PREC1 as the sum of six 10-min slots.
+truth:
+  label: REA-L-CH1-10min
+  root: /store_new/mch/msopr/ml/datasets/varda-realch1-fdb-1km-2014-2025-10m-sfc-v1.zarr
+
+experiment:
+  params:
+    - T_2M
+    - TD_2M
+    - RELHUM_2M
+    - SP_10M
+    - U_10M
+    - V_10M
+    - DD_10M # derived from U_10M/V_10M
+    - PS
+    - PMSL
+    # Cloud cover (%): Varda-single writes it as a fraction, its inference config scales it.
+    - CLCT
+    - CLCL
+    - CLCM
+    - CLCH
+    # Not in Varda-single (it predicts skin temperature SKT, which the truth lacks).
+    - T_G
+    - CAPE_MU
+    # Hourly sums: from +1 h on for the nowcaster (the window must start at or after the
+    # init), at full hours for the others.
+    - TOT_PREC1
+    # 6-h sum, at +6 h only. Varda-single's forecaster predicts it in one step, and the
+    # downscaler keeps it (copy-prognostic tp), so it scores the forecaster directly.
+    - TOT_PREC6
+    # 10-min sums, every 10 min: nowcaster only (NaN for the hourly runs).
+    - TOT_PREC10MIN
+  stratification:
+    regions:
+      - icon
+      - switzerland
+    root: /store_new/mch/msopr/ml/regions/Prognoseregionen_LV95_20220517
+  thresholds:
+    TOT_PREC1:
+      gt: [0.1, 1, 5]
+    TOT_PREC6:
+      gt: [0.1, 5, 10, 20]
+    TOT_PREC10MIN:
+      gt: [0.1, 0.5, 1]
+    SP_10M:
+      gt: [2.5, 5.0, 10.0]
+    T_2M:
+      lt: [273.15]
+  dashboard:
+    stratification:
+      - season
+      - init_hour
+      - region
+  # Scorecards compare at the lead times all participants have: +1 ... +6 h.
+  scorecards:
+    enabled: true
+    sections:
+      vs_varda_single:
+        baseline: Varda-single-icy-lake
+        lead_times: "1/6/1"
+        stratification: region
+        variables:
+          - "T_2M:RMSE,MAE"
+          - "TD_2M:RMSE,MAE"
+          - "SP_10M:RMSE,MAE"
+          - "PMSL:RMSE"
+          - "TOT_PREC1:RMSE,ETS"
+          - "CLCT:RMSE,MAE"
+      nowcasting:
+        baseline: INCA
+        lead_times: "1/6/1"
+        stratification: region
+        variables:
+          - "T_2M:RMSE,MAE"
+          - "TD_2M:RMSE,MAE"
+          - "SP_10M:RMSE,MAE"
+          - "PMSL:RMSE"
+          - "TOT_PREC1:RMSE,ETS"
+      vs_icon_ch1:
+        baseline: ICON-CH1-ctrl
+        lead_times: "1/6/1"
+        stratification: region
+        variables:
+          - "T_2M:RMSE,MAE"
+          - "TD_2M:RMSE,MAE"
+          - "SP_10M:RMSE,MAE"
+          - "PMSL:RMSE"
+          - "TOT_PREC1:RMSE,ETS"
+          - "CLCT:RMSE,MAE"
+  # Score maps, SAL and spectra take hourly lead times only.
+  scoremaps:
+    enabled: false
+  sal:
+    enabled: false
+
+locations:
+  output_root: output_exp1/
+
+profile:
+  executor: slurm
+  global_resources:
+    gpus: 16
+  default_resources:
+    slurm_partition: "postproc"
+    cpus_per_task: 1
+    mem_mb_per_cpu: 1800
+    runtime: "1h"
+    gpus: 0
+  jobs: 50

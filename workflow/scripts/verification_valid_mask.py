@@ -14,7 +14,7 @@ from pathlib import Path
 sys.path.append(str(Path(__file__).parent))
 from verification_metrics import load_aligned_data  # noqa: E402
 
-from data_input import parse_steps  # noqa: E402
+from data_input import parse_step_spec  # noqa: E402
 from verification.valid_mask import forecast_valid_mask  # noqa: E402
 
 LOG = logging.getLogger(__name__)
@@ -56,7 +56,7 @@ if __name__ == "__main__":
     )
     parser.add_argument(
         "--steps",
-        type=parse_steps,
+        type=parse_step_spec,
         required=True,
         help="Forecast steps in the format 'start/stop/step'.",
     )
@@ -65,6 +65,11 @@ if __name__ == "__main__":
         type=str,
         default="000",
         help="Ensemble member to load (see verification_metrics.py).",
+    )
+    parser.add_argument(
+        "--lag",
+        default=None,
+        help="Use the baseline run started this long before each init (e.g. '3h'), relabelled as a forecast from the init (default: none).",
     )
     parser.add_argument("--output", type=Path, required=True, help="Output NetCDF.")
     main(parser.parse_args())

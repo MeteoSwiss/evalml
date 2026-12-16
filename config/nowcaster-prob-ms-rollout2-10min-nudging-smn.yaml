@@ -1,0 +1,169 @@
+# yaml-language-server: $schema=../workflow/tools/config.schema.json
+description: |
+  10-min variant of nowcaster-prob-ms-rollout2.yaml: the probabilistic multistep nowcaster
+  nowcaster_prob_ms_rollout2 (varda-nowcaster-prob-ms: REA-L-CH1, ICON-CH1 grid, 10-min steps,
+  fine-tuned with a 2-step rollout) verified every 10 min (+10 min ... +6 h) against
+  SwissMetNet stations (10-min observations), over its test period (2024). One ensemble
+  member (seed 0). INCA and ICON-CH1 stay hourly: the scorecards compare at +1 ... +6 h.
+  Second nowcaster run: the same checkpoint with its three input times (-1h, -10m, 0h) nudged
+  toward station observations after quality control (nowcaster-prob-ms-ich1-10min-nudging.yaml).
+  The holdout stations below are withheld from the nudging; read the station scores of the
+  nudged run on the holdout group (verification adds a station_group dimension).
+  Inits on the ICON-CH1 run hours (every 3 h), with a frequency that rotates the init hour
+  through the day.
+
+config_label: nowcaster-prob-ms-rollout2-10min-nudging
+
+# Inits must fall on ICON-CH1-EPS run hours (00, 03, ..., 21 UTC): keep the start on one of
+# them and the frequency a multiple of 3 h (15h rotates through all 8; use 27h for the full year).
+dates:
+  start: 2024-01-01T03:00 # the first ICON-CH1 run with the nowcaster's -1h input inside 2024
+  end: 2024-01-02T12:00
+  frequency: 15h
+
+runs:
+  - forecaster:
+      checkpoint: /scratch/mch/miccatta/anemoi-outputs/checkpoint_nowcaster_prob_ms_rollout2/9ac8eb20a6f94115a9f5724a2f140de1/inference-last.ckpt
+      label: nowcaster-prob-ms-rollout2
+      # Every 10 min up to 6 h. Lead 0 is skipped: no forecast is written there (only the
+      # orography). The inference config writes GRIB steps in minutes (stepUnits: m).
+      steps: 10m/360m/10m
+      config: resources/inference/configs/nowcaster-prob-ms-ich1-10min.yaml
+      members: 1
+      # The checkpoint was trained from editable installs (file:// sources): pin the commits of
+      # the training workspace (varda-nowcaster-prob-ms/packages). anemoi-inference: 12ac213
+      # plus sub-hourly GRIB steps (lclanzi/anemoi-inference feat/subhourly-grib-steps).
+      # anemoi-core 9fe7d27 (MeteoSwiss tag icon-nowcaster/v1) from lclanzi/anemoi-core, which
+      # also has the upstream tags graphs-0.9.9 and models-0.20.0: the versions are derived from
+      # the nearest tag, and without them they come out as models 0.8.0 / graphs 0.6.1 and the
+      # requirements cannot be resolved.
+      extra_requirements:
+        - anemoi-datasets==0.5.48
+        - git+https://github.com/lclanzi/anemoi-inference.git@ea2569664e4423db55a9a3c9955f9744bcbe544c
+        - git+https://github.com/lclanzi/anemoi-core.git@9fe7d275f008eb146ac2495d28521d4d5f3f57bb#subdirectory=models
+        - git+https://github.com/lclanzi/anemoi-core.git@9fe7d275f008eb146ac2495d28521d4d5f3f57bb#subdirectory=graphs
+      inference_resources:
+        gpu: 1
+        runtime: 30m
+
+  # The same nowcaster, with nudged initial conditions. Needs anemoi-plugins-meteoswiss
+  # (with-pre-processors input, per_valid_time filter), pinned to the head of branch
+  # feat/nowcaster-nudging, and titanlib for the QC.
+  - forecaster:
+      checkpoint: /scratch/mch/miccatta/anemoi-outputs/checkpoint_nowcaster_prob_ms_rollout2/9ac8eb20a6f94115a9f5724a2f140de1/inference-last.ckpt
+      label: nowcaster-prob-ms-rollout2-nudging
+      steps: 10m/360m/10m
+      config: resources/inference/configs/nowcaster-prob-ms-ich1-10min-nudging.yaml
+      members: 1
+      extra_requirements:
+        - anemoi-datasets==0.5.48
+        - git+https://github.com/lclanzi/anemoi-inference.git@ea2569664e4423db55a9a3c9955f9744bcbe544c
+        - git+https://github.com/lclanzi/anemoi-core.git@9fe7d275f008eb146ac2495d28521d4d5f3f57bb#subdirectory=models
+        - git+https://github.com/lclanzi/anemoi-core.git@9fe7d275f008eb146ac2495d28521d4d5f3f57bb#subdirectory=graphs
+        - git+https://github.com/MeteoSwiss/anemoi-plugins-meteoswiss.git@3505858d54921cdfb7851f28166f815d4b382e11 # feat/nowcaster-nudging
+        - titanlib==0.3.4.dev4
+      inference_resources:
+        gpu: 1
+        runtime: 40m
+
+  # INCA nowcast: the operational reference for nowcasting (hourly).
+  - baseline:
+      label: INCA
+      root: /store_new/mch/msclim/INCA
+      steps: 1/6/1
+
+  # ICON-CH1-EPS control member, from the operational archive (hourly output, runs every 3 h).
+  - baseline:
+      label: ICON-CH1-ctrl
+      root: /store_new/mch/msopr/osm/ICON-CH1-EPS
+      steps: 1/6/1
+      member: "000"
+
+# Station observations queried live from the DWH (needs JRETRIEVE_CLIENT_ID/SECRET, see README),
+# every 10 min for the nowcaster and every hour for the baselines.
+truth:
+  label: SwissMetNet
+  # DWH station groups by numeric id (1,2: SwissMetNet, as in varda-single-1.0.yaml); the
+  # group name ("jretrievedwh:SwissMetNet") is rejected by the DWH with an HTTP 400.
+  root: jretrievedwh:1,2
+
+experiment:
+  # Withheld from the nudging (staged as holdout_stations.csv for the nudged run), same set as
+  # in varda-rapid-0.2.yaml.
+  station_holdout: [CHM, FRE, RUE, BAS, PLF, CGI, HOE, PUY, RAG, EIN, ALT, GOS, COV, ULR, BIN, GUE, ROE, BIA, CEV, OTL]
+  params:
+    - T_2M
+    - TD_2M
+    - RELHUM_2M
+    - SP_10M
+    - U_10M
+    - V_10M
+    - PS
+    - PMSL
+    # Hourly sums, at full hours only (the station sum rre150h0 is hourly): compared with
+    # INCA and ICON.
+    - TOT_PREC1
+    # 10-min sums (station rre150z0), every 10 min: nowcaster only (NaN for the baselines).
+    - TOT_PREC10MIN
+  stratification:
+    regions:
+      - icon
+      - switzerland
+    root: /store_new/mch/msopr/ml/regions/Prognoseregionen_LV95_20220517
+  thresholds:
+    TOT_PREC1:
+      gt: [0.1, 1, 5]
+    TOT_PREC10MIN:
+      gt: [0.1, 0.5, 1]
+    SP_10M:
+      gt: [2.5, 5.0, 10.0]
+    T_2M:
+      lt: [273.15]
+  dashboard:
+    stratification:
+      - season
+      - init_hour
+      - region
+  # Scorecards compare at the lead times all participants have: +1 ... +6 h.
+  scorecards:
+    enabled: true
+    sections:
+      nowcasting:
+        baseline: INCA
+        lead_times: "1/6/1"
+        stratification: region
+        variables:
+          - "T_2M:RMSE,MAE"
+          - "TD_2M:RMSE,MAE"
+          - "SP_10M:RMSE,MAE"
+          - "PMSL:RMSE"
+          - "TOT_PREC1:RMSE,ETS"
+      vs_icon_ch1:
+        baseline: ICON-CH1-ctrl
+        lead_times: "1/6/1"
+        stratification: region
+        variables:
+          - "T_2M:RMSE,MAE"
+          - "TD_2M:RMSE,MAE"
+          - "SP_10M:RMSE,MAE"
+          - "PMSL:RMSE"
+          - "TOT_PREC1:RMSE,ETS"
+  scoremaps:
+    enabled: false
+  sal:
+    enabled: false
+
+locations:
+  output_root: output/
+
+profile:
+  executor: slurm
+  global_resources:
+    gpus: 3 # max. concurrent inference jobs: a queued srun hangs (see logs/inference_execute_member)
+  default_resources:
+    slurm_partition: "postproc"
+    cpus_per_task: 1
+    mem_mb_per_cpu: 1800
+    runtime: "1h"
+    gpus: 0
+  jobs: 50

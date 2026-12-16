@@ -66,6 +66,20 @@
           "description": "Ensemble member to use: '000'/'control' for control, 'median' for the pre-computed median, 'mean' to average all members, or any 3-digit member ID. WARNING: when using 'median' with temporally aggregated parameters (e.g. 6-hourly precipitation), do NOT aggregate the hourly median \u2014 this introduces a significant negative bias. Instead, read the corresponding pre-aggregated median files (e.g. ..._median06h). Ensure the baseline data files match the aggregation period.",
           "title": "Member",
           "type": "string"
+        },
+        "lag": {
+          "anyOf": [
+            {
+              "pattern": "^\\s*\\d+\\s*[hm]?\\s*$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Use the run started this long before each init time (e.g. '3h'; a bare integer is hours), relabelled as a forecast from the init: lead time s is step s + lag of that run, valid at the same time, so 'steps' stay the lead times to score. For a fair comparison with a model started from that run (e.g. a nowcaster fed by the ICON run from init - 3 h). The archive must hold the lagged runs and steps up to the last lead time + lag. Not used by the showcase meteograms. Omit for the run from the init time itself.",
+          "title": "Lag"
         }
       },
       "required": [
@@ -548,7 +562,7 @@
           "title": "Label"
         },
         "steps": {
-          "description": "Forecast lead times in hours, formatted as 'start/end/step'. The range includes the start lead time and continues with the given step until reaching or exceeding the end lead time. Example: '0/120/6' for lead times every 6 hours up to 120 h, or '0/33/6' up to 30 h.",
+          "description": "Forecast lead times in hours, formatted as 'start/end/step'. The range includes the start lead time and continues with the given step until reaching or exceeding the end lead time. Example: '0/120/6' for lead times every 6 hours up to 120 h, or '0/33/6' up to 30 h. For sub-hourly output, give all three in minutes with an 'm' suffix, e.g. '10m/360m/10m' every 10 min up to 6 h (the GRIB output must then encode steps in minutes, stepUnits: m); minute lead times are verified against station observations or an anemoi dataset truth with sub-hourly dates (e.g. the 10-min REA-L-CH1 dataset).",
           "title": "Steps",
           "type": "string"
         },
@@ -577,6 +591,13 @@
           "description": "If true, the ECCODES_DEFINITION_PATH environment variable will not be set to the COSMO local definitions.",
           "title": "Disable Local Eccodes Definitions",
           "type": "boolean"
+        },
+        "members": {
+          "default": 1,
+          "description": "Number of ensemble members to run, for probabilistic (ensemble) models. With 1 (default) the run is a single forecast, as without this option. With N > 1 the inference runs N times per initialisation, member i with seed i, each in data/runs/<run>/<init>/member_<iii>/. The rest of the workflow (verification, plots, reports) uses member 000, which <init>/grib links to; the other members are not verified. Forecasters only.",
+          "minimum": 1,
+          "title": "Members",
+          "type": "integer"
         },
         "config": {
           "anyOf": [
@@ -1160,7 +1181,7 @@
           "title": "Label"
         },
         "steps": {
-          "description": "Forecast lead times in hours, formatted as 'start/end/step'. The range includes the start lead time and continues with the given step until reaching or exceeding the end lead time. Example: '0/120/6' for lead times every 6 hours up to 120 h, or '0/33/6' up to 30 h.",
+          "description": "Forecast lead times in hours, formatted as 'start/end/step'. The range includes the start lead time and continues with the given step until reaching or exceeding the end lead time. Example: '0/120/6' for lead times every 6 hours up to 120 h, or '0/33/6' up to 30 h. For sub-hourly output, give all three in minutes with an 'm' suffix, e.g. '10m/360m/10m' every 10 min up to 6 h (the GRIB output must then encode steps in minutes, stepUnits: m); minute lead times are verified against station observations or an anemoi dataset truth with sub-hourly dates (e.g. the 10-min REA-L-CH1 dataset).",
           "title": "Steps",
           "type": "string"
         },
@@ -1189,6 +1210,13 @@
           "description": "If true, the ECCODES_DEFINITION_PATH environment variable will not be set to the COSMO local definitions.",
           "title": "Disable Local Eccodes Definitions",
           "type": "boolean"
+        },
+        "members": {
+          "default": 1,
+          "description": "Number of ensemble members to run, for probabilistic (ensemble) models. With 1 (default) the run is a single forecast, as without this option. With N > 1 the inference runs N times per initialisation, member i with seed i, each in data/runs/<run>/<init>/member_<iii>/. The rest of the workflow (verification, plots, reports) uses member 000, which <init>/grib links to; the other members are not verified. Forecasters only.",
+          "minimum": 1,
+          "title": "Members",
+          "type": "integer"
         },
         "config": {
           "anyOf": [
@@ -1245,7 +1273,7 @@
           "type": "string"
         },
         "root": {
-          "description": "Truth source: an anemoi '.zarr' analysis (e.g. KENDA), the INCA-CH archive (a path with an 'INCA' directory), or 'jretrievedwh:<selector>' for DWH station observations.",
+          "description": "Truth source: an anemoi '.zarr' analysis (e.g. KENDA, or the 10-min REA-L-CH1 reanalysis for sub-hourly lead times), the INCA-CH archive (a path with an 'INCA' directory), or 'jretrievedwh:<selector>' for DWH station observations.",
           "minLength": 1,
           "title": "Root",
           "type": "string"

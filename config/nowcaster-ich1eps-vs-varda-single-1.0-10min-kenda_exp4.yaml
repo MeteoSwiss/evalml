@@ -1,0 +1,204 @@
+# yaml-language-server: $schema=../workflow/tools/config.schema.json
+description: |
+  The 10-min nowcaster nowcaster_prob_ms_rollout2, started from ICON-CH1-EPS forecasts, next to
+  Varda-single-1.0 (forecaster varda-forecaster-det-sgm v1, temporal downscaler
+  sruc-m-2-interpolator v3), verified against KENDA-CH1 analyses (hourly). Same as
+  nowcaster-vs-varda-single-10min-realch1_exp1.yaml except:
+    - truth: KENDA-CH1 v2.0 instead of the 10-min REA-L-CH1;
+    - Varda-single-1.0 (operational set-up: KENDA-CH1 + IFS initial conditions) instead of
+      icy-lake + balmy-crest started from REA-L-CH1;
+    - the nowcaster starts from ICON-CH1-EPS (control member): its inputs at -1h, -10min and
+      0h are steps +2h, +2h50 and +3h of the run started 3 h before the init;
+    - dates: the six months of the example ICON-CH1-EPS trajectory dataset.
+  KENDA is hourly: the nowcaster is scored at full hours only (+1 ... +6 h), its 10-min steps
+  and TOT_PREC10MIN have no truth (NaN). Varda-single, INCA and ICON-CH1 every hour (+1 ... +6 h).
+  Caveat: KENDA-CH1 is the initial state of Varda-single and the analysis of ICON-CH1, so this
+  truth favours them at short lead times.
+
+config_label: nowcaster-ich1eps-vs-varda-single-1.0-10min-kenda
+
+# Inits must suit every participant: Varda-single reads IFS analyses every 6 h (00, 06, 12, 18
+# UTC), the ICON-CH1-EPS runs are every 3 h. Keep the start on 00/06/12/18 and the frequency a
+# multiple of 6 h (54h rotates through all four init hours).
+# The ICON-driven nowcaster needs the run from 3 h before the init in the six-month example
+# dataset (runs 2024-09-10T06:00 ... 2025-03-10T12:00): inits 2024-09-10T09:00 ... 2025-03-10T15:00,
+# i.e. 2024-09-10T12:00 ... 2025-03-10T12:00 on 6-hourly init hours. Varda-single-1.0 reads its
+# inputs from 2024-05 on, KENDA-CH1 v2.0 covers 2024-01 ... 2026-07.
+dates:
+  start: 2024-09-10T12:00
+  end: 2025-03-10T12:00
+  frequency: 54h
+
+runs:
+  # Same forecaster block as nowcasters-init-with-realch1-and-ich1eps-10min-smn_exp2.yaml
+  # (nowcaster-ich1eps), so its forecasts can be reused.
+  - forecaster:
+      checkpoint: /scratch/mch/miccatta/anemoi-outputs/checkpoint_nowcaster_prob_ms_rollout2/9ac8eb20a6f94115a9f5724a2f140de1/inference-last.ckpt
+      label: nowcaster-ich1eps
+      # Every 10 min up to 6 h. Lead 0 is skipped: no forecast is written there (only the
+      # orography). The inference config writes GRIB steps in minutes (stepUnits: m).
+      steps: 10m/360m/10m
+      config: resources/inference/configs/nowcaster-prob-ms-ich1eps-10min.yaml
+      members: 1
+      # The checkpoint was trained from editable installs (file:// sources): pin the commits of
+      # the training workspace (varda-nowcaster-prob-ms/packages). anemoi-inference: 12ac213
+      # plus sub-hourly GRIB steps plus `trajectory_lag` (lclanzi/anemoi-inference
+      # feat/lagged-trajectory-input).
+      extra_requirements:
+        - anemoi-datasets==0.5.48
+        - git+https://github.com/lclanzi/anemoi-inference.git@80efa26c9322be5167a89b9e26d9f313d7728a54
+        - git+https://github.com/MeteoSwiss/anemoi-core.git@9fe7d275f008eb146ac2495d28521d4d5f3f57bb#subdirectory=models # tag icon-nowcaster/v1
+        - git+https://github.com/MeteoSwiss/anemoi-core.git@9fe7d275f008eb146ac2495d28521d4d5f3f57bb#subdirectory=graphs
+      inference_resources:
+        gpu: 1
+        runtime: 30m
+
+  # Varda-single-1.0, as in varda-single-1.0.yaml (MLstore checkpoints, operational inputs:
+  # KENDA-CH1 v2.0 + IFS analyses). Run over 6 h only.
+  - temporal_downscaler:
+      checkpoint: https://service.meteoswiss.ch/mlstore#/models/sruc-m-2-interpolator/versions/3
+      label: Varda-single-1.0
+      steps: 0/6/1
+      config: resources/inference/configs/sgm-temporal-downscaler-global_trimedge_multi.yaml
+      inference_resources: # ~150 GB per downscaler: more than 2 per node get OOM-killed
+        cpus_per_task: 64
+        mem_mb_per_cpu: 3000
+        runtime: 60m
+      extra_requirements:
+        - anemoi-datasets==0.5.35
+        - git+https://github.com/ecmwf/anemoi-inference.git@88c1ec13632c570f246cc2580ce324e45f36a03b
+        - git+https://github.com/MeteoSwiss/anemoi-plugins-meteoswiss.git@e5f95f3eb7b8907407faa7ac2e2771c1d7fe5aa4
+      forecaster:
+        checkpoint: https://service.meteoswiss.ch/mlstore#/models/varda-forecaster-det-sgm/versions/1
+        config: resources/inference/configs/sgm-multidataset-forecaster-global-ich1-oper.yaml
+        steps: 0/6/6
+        extra_requirements:
+          - anemoi-datasets==0.5.35
+          - git+https://github.com/ecmwf/anemoi-inference.git@88c1ec13632c570f246cc2580ce324e45f36a03b
+          - git+https://github.com/MeteoSwiss/anemoi-plugins-meteoswiss.git@e5f95f3eb7b8907407faa7ac2e2771c1d7fe5aa4
+
+  # INCA nowcast: the operational reference for nowcasting (hourly). Its 1-km LV95 grid is
+  # mapped onto the truth's ICON-CH1 grid.
+  - baseline:
+      label: INCA
+      root: /store_new/mch/msclim/INCA
+      steps: 1/6/1
+
+  # ICON-CH1-EPS control member, from the operational archive (hourly output, runs every 3 h).
+  - baseline:
+      label: ICON-CH1-ctrl
+      root: /store_new/mch/msopr/osm/ICON-CH1-EPS
+      steps: 1/6/1
+      member: "000"
+
+# KENDA-CH1 analyses, hourly on the ICON-CH1 grid (an anemoi dataset), as in
+# varda-single-1.1rc1.yaml. TOT_PREC_1H gives TOT_PREC1 and TOT_PREC6; sub-hourly steps and
+# TOT_PREC10MIN are NaN. KENDA has no T_G: it is skipped.
+truth:
+  label: KENDA-CH1
+  root: /store_new/mch/msopr/ml/datasets/mch-ich1-1km-2024-2026-1h-pl13-v2.0.zarr
+
+experiment:
+  params:
+    - T_2M
+    - TD_2M
+    - RELHUM_2M
+    - SP_10M
+    - U_10M
+    - V_10M
+    - DD_10M # derived from U_10M/V_10M
+    - PS
+    - PMSL
+    # Cloud cover (%).
+    - CLCT
+    - CLCL
+    - CLCM
+    - CLCH
+    # Not in Varda-single, nor in KENDA (T_G).
+    - T_G
+    - CAPE_MU
+    # Hourly sums: from +1 h on for the nowcaster (the window must start at or after the
+    # init), at full hours for the others.
+    - TOT_PREC1
+    # 6-h sum, at +6 h only. Varda-single's forecaster predicts it in one step, and the
+    # downscaler keeps it (copy-prognostic tp), so it scores the forecaster directly.
+    - TOT_PREC6
+    # 10-min sums: no truth in the hourly KENDA (NaN), kept for parity with exp1.
+    - TOT_PREC10MIN
+  stratification:
+    regions:
+      - icon
+      - switzerland
+    root: /store_new/mch/msopr/ml/regions/Prognoseregionen_LV95_20220517
+  thresholds:
+    TOT_PREC1:
+      gt: [0.1, 1, 5]
+    TOT_PREC6:
+      gt: [0.1, 5, 10, 20]
+    TOT_PREC10MIN:
+      gt: [0.1, 0.5, 1]
+    SP_10M:
+      gt: [2.5, 5.0, 10.0]
+    T_2M:
+      lt: [273.15]
+  dashboard:
+    stratification:
+      - season
+      - init_hour
+      - region
+  # Scorecards compare at the lead times all participants have: +1 ... +6 h.
+  scorecards:
+    enabled: true
+    sections:
+      vs_varda_single:
+        baseline: Varda-single-1.0
+        lead_times: "1/6/1"
+        stratification: region
+        variables:
+          - "T_2M:RMSE,MAE"
+          - "TD_2M:RMSE,MAE"
+          - "SP_10M:RMSE,MAE"
+          - "PMSL:RMSE"
+          - "TOT_PREC1:RMSE,ETS"
+          - "CLCT:RMSE,MAE"
+      nowcasting:
+        baseline: INCA
+        lead_times: "1/6/1"
+        stratification: region
+        variables:
+          - "T_2M:RMSE,MAE"
+          - "TD_2M:RMSE,MAE"
+          - "SP_10M:RMSE,MAE"
+          - "PMSL:RMSE"
+          - "TOT_PREC1:RMSE,ETS"
+      vs_icon_ch1:
+        baseline: ICON-CH1-ctrl
+        lead_times: "1/6/1"
+        stratification: region
+        variables:
+          - "T_2M:RMSE,MAE"
+          - "TD_2M:RMSE,MAE"
+          - "SP_10M:RMSE,MAE"
+          - "PMSL:RMSE"
+          - "TOT_PREC1:RMSE,ETS"
+          - "CLCT:RMSE,MAE"
+  # Score maps, SAL and spectra take hourly lead times only.
+  scoremaps:
+    enabled: false
+  sal:
+    enabled: false
+
+locations:
+  output_root: output_exp4/
+
+profile:
+  executor: slurm
+  global_resources:
+    gpus: 16
+  default_resources:
+    slurm_partition: "postproc"
+    cpus_per_task: 1
+    mem_mb_per_cpu: 1800
+    runtime: "1h"
+    gpus: 0
+  jobs: 50

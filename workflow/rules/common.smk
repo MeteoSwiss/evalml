@@ -6,7 +6,7 @@ import hashlib
 import json
 from urllib.parse import urlparse
 
-from evalml.config import MODEL_REGISTRY_ROOT
+from evalml.config import MODEL_REGISTRY_ROOT, STEP_PART_PATTERN
 from data_input import inca, truth_type
 from evalml.leadtimes import resolve_leadtimes
 
@@ -312,6 +312,13 @@ def collect_all_baselines():
     return baselines
 
 
+def baseline_lag_flag(baseline_id: str) -> str:
+    """`--lag <lag>` for a baseline with a `lag` (run from init - lag, relabelled as a
+    forecast from the init), else nothing."""
+    lag = BASELINE_CONFIGS[baseline_id].get("lag")
+    return f'--lag "{lag}"' if lag else ""
+
+
 def resolve_reference_id(label: str) -> str:
     """Resolve a scorecard reference label to its participant ID.
 
@@ -406,18 +413,54 @@ def run_specific_hash(run_config: dict, model_type: str) -> str:
     if model_type == "temporal_downscaler" and run_config.get("forecaster"):
         # run output depends on which forecaster RUN was used (not just the env)
         configs_to_hash.append(run_config["forecaster"].get("run_id"))
+    # An ensemble run has its own outputs (members, ensemble scores). Added only for
+    # members > 1, so that single-member runs keep their run_id.
+    if run_config.get("members", 1) > 1:
+        configs_to_hash.append({"members": run_config["members"]})
     return generate_json_hash(configs_to_hash)
 
 
 def baseline_hash(baseline_config: dict) -> str:
     """Hash of fields that determine baseline identity (excludes display/legacy metadata)."""
     cfg = {k: v for k, v in baseline_config.items() if k not in BASELINE_HASH_EXCLUDE}
+    # An unset lag (None after model_dump) is left out, so that baselines without a
+    # lag keep the ids (and output paths) they had before the option existed.
+    if cfg.get("lag") is None:
+        cfg.pop("lag", None)
     return generate_json_hash(cfg)
+
+
+def _without_default_members(full_config: dict) -> dict:
+    """The config without `members: 1` (the default) in the run entries, so that the
+    experiment name of configs without ensemble runs does not change with the option."""
+    cfg = copy.deepcopy(full_config)
+    for run_entry in cfg.get("runs", []):
+        for run_config in run_entry.values():
+            for entry in (run_config, run_config.get("forecaster") or {}):
+                if entry.get("members") == 1:
+                    del entry["members"]
+    return cfg
+
+
+def run_members(run_id: str) -> int:
+    """Number of ensemble members of a run (1 for a single forecast)."""
+    return RUN_CONFIGS[run_id].get("members", 1)
+
+
+def member_ids(run_id: str) -> list[str]:
+    """Member ids of an ensemble run, '000', '001', ...; member i runs with seed i."""
+    return [f"{i:03d}" for i in range(run_members(run_id))]
+
+
+def run_init_dir(run_id: str, init_time: str) -> Path:
+    """Working directory of one initialisation of a run. For an ensemble run it holds
+    one member_<id> directory per member, and `grib` links to member 000's output."""
+    return OUT_ROOT / f"data/runs/{run_id}/{init_time}"
 
 
 def master_hash() -> str:
     """Generate a short hash of all the configurable components of the workflow."""
-    configs_to_hash = [config]
+    configs_to_hash = [_without_default_members(config)]
     for run_id, run_config in RUN_CONFIGS.items():
         configs_to_hash.append(
             {

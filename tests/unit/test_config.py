@@ -1,7 +1,7 @@
 import pytest
 from pydantic import ValidationError
 
-from evalml.config import ConfigModel, SpectraConfig
+from evalml.config import ConfigModel, ForecasterConfig, SpectraConfig
 
 
 def test_example_config(example_config):
@@ -265,3 +265,87 @@ def test_spectra_init_hours_must_not_be_empty():
     with pytest.raises(ValidationError):
         SpectraConfig(init_hours=[])
     assert SpectraConfig(init_hours=[0, 12]).init_hours == [0, 12]
+
+
+def _forecaster(**kwargs):
+    return {
+        "checkpoint": "https://mlflow.ecmwf.int/#/experiments/1/runs/abcd",
+        "steps": "0/6/1",
+        "config": "resources/inference/configs/sgm-forecaster-global.yaml",
+        **kwargs,
+    }
+
+
+def test_members_default_is_one():
+    """Without `members`, a run is a single forecast, as before the option existed."""
+    assert ForecasterConfig.model_validate(_forecaster()).members == 1
+
+
+def test_members_accepts_several():
+    assert ForecasterConfig.model_validate(_forecaster(members=4)).members == 4
+
+
+@pytest.mark.parametrize("members", [0, -1])
+def test_members_must_be_positive(members):
+    with pytest.raises(ValidationError, match="greater than or equal to 1"):
+        ForecasterConfig.model_validate(_forecaster(members=members))
+
+
+def test_members_in_example_config(example_config):
+    example_config["runs"].append({"forecaster": {**_forecaster(), "members": 3}})
+    cfg = ConfigModel.model_validate(example_config)
+    assert cfg.runs[-1].forecaster.members == 3
+
+
+def test_members_rejected_for_temporal_downscaler(example_config):
+    downscaler = next(
+        item["temporal_downscaler"]
+        for item in example_config["runs"]
+        if "temporal_downscaler" in item
+    )
+    downscaler["members"] = 2
+    with pytest.raises(ValueError, match="only supported for forecasters"):
+        ConfigModel.model_validate(example_config)
+
+
+def test_members_rejected_for_forecaster_of_temporal_downscaler(example_config):
+    downscaler = next(
+        item["temporal_downscaler"]
+        for item in example_config["runs"]
+        if "temporal_downscaler" in item
+    )
+    downscaler["forecaster"]["members"] = 2
+    with pytest.raises(ValueError, match="must have members: 1"):
+        ConfigModel.model_validate(example_config)
+
+
+@pytest.mark.parametrize("steps", ["0/6/1", "1h/6h/1h", "10m/360m/10m", "0m/360m/10m"])
+def test_steps_accept_hours_and_minutes(steps):
+    assert ForecasterConfig.model_validate(_forecaster(steps=steps)).steps == steps
+
+
+@pytest.mark.parametrize("steps", ["10m/6h/10m", "10min/360min/10min", "1/6", "6/1/1"])
+def test_steps_reject_invalid(steps):
+    with pytest.raises(ValidationError):
+        ForecasterConfig.model_validate(_forecaster(steps=steps))
+
+
+def test_steps_in_minutes():
+    from evalml.config import steps_in_minutes
+
+    assert steps_in_minutes("0/2/1") == [0, 60, 120]
+    assert steps_in_minutes("10m/60m/10m") == [10, 20, 30, 40, 50, 60]
+
+
+def test_spectra_lead_times_checked_against_minute_steps(example_config):
+    # lead times of scoremaps/sal/spectra are in hours: +6 h is produced at 360 min
+    config = _spectra_ready(example_config, lead_times=[6])
+    models = [next(iter(r.values())) for r in config["runs"] if "baseline" not in r]
+    assert models
+    for model in models:
+        model["steps"] = "10m/360m/10m"
+    ConfigModel.model_validate(config)
+
+    config["experiment"]["spectra"]["lead_times"] = [7]
+    with pytest.raises(ValueError, match=r"spectra.lead_times contains \[7\]"):
+        ConfigModel.model_validate(config)

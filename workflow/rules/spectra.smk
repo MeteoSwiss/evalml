@@ -98,6 +98,7 @@ rule spectra_compute_baseline:
         steps=lambda wc: BASELINE_CONFIGS[wc.baseline_id]["steps"],
         label=lambda wc: BASELINE_CONFIGS[wc.baseline_id].get("label", wc.baseline_id),
         member=lambda wc: BASELINE_CONFIGS[wc.baseline_id].get("member", "000"),
+        lag_flag=lambda wc: baseline_lag_flag(wc.baseline_id),
         lead_times=SPECTRA_LEAD_TIMES,
         variables=SPECTRA_VARIABLES,
         method=SPECTRA_METHOD,
@@ -107,6 +108,7 @@ rule spectra_compute_baseline:
         uv run {input.script} \
             --forecast {input.forecast} --reftime {wildcards.init_time} \
             --member "{params.member}" \
+            {params.lag_flag} \
             --steps "{params.steps}" --lead_times "{params.lead_times}" \
             --variables "{params.variables}" --method "{params.method}" \
             --label "{params.label}" --output {output} >{log} 2>&1
