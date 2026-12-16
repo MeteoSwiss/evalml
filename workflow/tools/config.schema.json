@@ -1097,6 +1097,7 @@
       "type": "object"
     },
     "Stratification": {
+      "additionalProperties": false,
       "description": "Stratification settings for the analysis.",
       "properties": {
         "regions": {
@@ -1132,6 +1133,19 @@
           "default": null,
           "description": "Root directory where the region shapefiles are stored. Required when regions contains string entries.",
           "title": "Root"
+        },
+        "station_lists_root": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Root directory for station-list region files (.txt). Each file lists one station nat_abbr per line (lines starting with # are ignored). Region names are resolved in order: predefined name, then {station_lists_root}/{name}.txt, then {root}/{name}.shp.",
+          "title": "Station Lists Root"
         }
       },
       "title": "Stratification",

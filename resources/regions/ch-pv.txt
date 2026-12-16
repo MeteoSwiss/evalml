@@ -1,0 +1,2 @@
+# Po Valley (from MOVERO predefined/surface-stations_ch-pv.lst)
+SBO

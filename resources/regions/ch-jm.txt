@@ -1,0 +1,5 @@
+# Jura Mountains (from MOVERO predefined/surface-stations_ch-jm.lst)
+CHA
+CHM
+DOL
+FRE
