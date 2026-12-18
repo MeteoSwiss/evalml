@@ -12,6 +12,8 @@ from verification import (
     _compute_statistics,
     apply_lapse_rate_correction_inplace,
     decode_metric,
+    is_circular,
+    mask_forecast_where_truth_missing,
     verify,
 )
 
@@ -546,3 +548,104 @@ def test_verify_wind_direction_thresholds_use_raw_forecast():
         region="all", station_group="all", source="fcst"
     )
     assert table.sel(contingency="fp_count").item() == 1  # 350 > 180, 10 is not
+
+
+def test_verify_skips_missing_points_and_counts_valid_points():
+    """Missing points (e.g. below ground) are left out of scores and statistics,
+    and n_points counts the points behind them, per source."""
+    n = 10
+    coords = _station_coords(n)
+    obs_vals = np.arange(n, dtype=np.float64)
+    fcst_vals = obs_vals + 1.0
+    obs_vals[:4] = np.nan  # truth missing (below ground)
+    fcst_vals[4] = np.nan  # forecast missing
+    fcst = xr.Dataset({"T_850": ("values", fcst_vals)}, coords=coords)
+    obs = xr.Dataset({"T_850": ("values", obs_vals)}, coords=coords)
+
+    result = verify(
+        fcst,
+        obs,
+        "fcst",
+        "obs",
+        regions=_REGION,
+        num_workers=1,
+        max_missing_fraction=1.0,
+    ).sel(region="all", station_group="all")
+
+    n_points = result["T_850.n_points"]
+    assert n_points.sel(source="fcst").item() == 5  # points 5..9
+    assert n_points.sel(source="obs").item() == 6  # points 4..9
+    assert result["T_850.BIAS"].sel(source="fcst").item() == pytest.approx(1.0)
+    assert result["T_850.MSE"].sel(source="fcst").item() == pytest.approx(1.0)
+    assert result["T_850.mean"].sel(source="obs").item() == pytest.approx(6.5)
+
+
+def test_verify_counts_zero_points_for_region_without_data():
+    n = 4
+    coords = _station_coords(n)
+    fcst = xr.Dataset({"T_850": ("values", np.ones(n))}, coords=coords)
+    obs = xr.Dataset({"T_850": ("values", np.full(n, np.nan))}, coords=coords)
+
+    result = verify(fcst, obs, "fcst", "obs", regions=_REGION, num_workers=1)
+
+    sel = result.sel(region="all", station_group="all")
+    assert sel["T_850.n_points"].sel(source="fcst").item() == 0
+    assert np.isnan(sel["T_850.MSE"].sel(source="fcst").item())
+
+
+def test_verify_counts_points_of_truth_only_params():
+    n = 4
+    coords = _station_coords(n)
+    fcst = xr.Dataset({"T_2M": ("values", np.ones(n))}, coords=coords)
+    obs = xr.Dataset(
+        {"T_2M": ("values", np.ones(n)), "T_850": ("values", [1.0, np.nan, 1.0, 1.0])},
+        coords=coords,
+    )
+
+    result = verify(fcst, obs, "fcst", "obs", regions=_REGION, num_workers=1)
+
+    n_points = result["T_850.n_points"].sel(region="all", station_group="all")
+    assert n_points.sel(source="obs").item() == 3
+
+
+def test_mask_forecast_where_truth_missing():
+    fcst = xr.Dataset(
+        {"T_850": ("values", [1.0, 2.0, 3.0]), "T_2M": ("values", [1.0, 2.0, 3.0])}
+    )
+    truth = xr.Dataset(
+        {
+            "T_850": ("values", [1.0, np.nan, 3.0]),
+            "T_2M": ("values", [np.nan, np.nan, 3.0]),
+        }
+    )
+
+    out = mask_forecast_where_truth_missing(fcst, truth, ["T_850"])
+
+    np.testing.assert_array_equal(out["T_850"].isnull(), [False, True, False])
+    assert out["T_2M"].notnull().all()
+
+
+@pytest.mark.parametrize(
+    "param, expected",
+    [
+        ("DD_10M", True),
+        ("DD_850", True),
+        ("DD_500", True),
+        ("SP_850", False),
+        ("T_2M", False),
+    ],
+)
+def test_is_circular(param, expected):
+    assert is_circular(param) == expected
+
+
+def test_verify_upper_air_wind_direction_uses_shortest_angular_error():
+    n = 4
+    coords = _station_coords(n)
+    fcst = xr.Dataset({"DD_850": ("values", np.full(n, 355.0))}, coords=coords)
+    obs = xr.Dataset({"DD_850": ("values", np.full(n, 5.0))}, coords=coords)
+
+    result = verify(fcst, obs, "fcst", "obs", regions=_REGION, num_workers=1)
+
+    bias = result["DD_850.BIAS"].sel(region="all", station_group="all", source="fcst")
+    assert bias.item() == pytest.approx(-10.0)

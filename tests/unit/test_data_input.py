@@ -7,18 +7,27 @@ import numpy as np
 import pytest
 import xarray as xr
 
+from unittest.mock import patch
+
 from data_input import (
     accumulate_from_hourly,
+    _compute_ensemble_mean,
     _disaggregate_accum,
+    _collect_icon_archive_files,
     _disaggregated_and_derived_params,
     _ensure_accum_ic,
+    _grib_selections,
+    _load_icon_baseline_from_grib,
+    _rename_ifs_pressure_levels,
     _mask_icon_missing_values,
     compute_derived,
     get_base_params,
     get_grib_load_params,
     get_steps,
     load_truth_data,
+    mask_below_ground,
     parse_aggregated_param,
+    parse_pressure_level_param,
 )
 
 
@@ -494,3 +503,365 @@ def test_analysis_zarr_skips_unavailable_params_and_masks_cin(tmp_path, caplog):
     assert np.isnan(truth["CIN_MU"]).all()
     assert truth.sizes["time"] == 2
     assert "HZEROCL" in caplog.text and "Cannot derive TOT_SNOW" in caplog.text
+
+
+# ---------------------------------------------------------------------------
+# Upper-air parameters on pressure levels
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "param, expected",
+    [
+        ("T_850", ("T", 850)),
+        ("QV_700", ("QV", 700)),
+        ("SP_500", ("SP", 500)),
+        ("FI_1000", ("FI", 1000)),
+        ("RELHUM_700", ("RELHUM", 700)),
+        ("THETAE_850", ("THETAE", 850)),
+        ("GH_500", ("GH", 500)),
+        ("DD_10M", None),
+        ("T_2M", None),
+        ("TOT_PREC6", None),
+        ("CAPE_ML", None),
+        ("T", None),
+        ("XYZ_850", None),
+    ],
+)
+def test_parse_pressure_level_param(param, expected):
+    assert parse_pressure_level_param(param) == expected
+
+
+def test_expand_derived_on_pressure_level():
+    assert set(get_base_params(["SP_850", "T_500"])) == {"U_850", "V_850", "T_500"}
+    # Pressure-level diagnostics are always derived, never read from GRIB.
+    assert set(get_grib_load_params(["SP_850", "RELHUM_700"])) == {
+        "U_850",
+        "V_850",
+        "T_700",
+        "QV_700",
+    }
+    assert set(get_base_params(["TD_850", "GH_500", "THETAE_850", "DD_500"])) == {
+        "QV_850",
+        "FI_500",
+        "T_850",
+        "U_500",
+        "V_500",
+    }
+
+
+def test_compute_derived_wind_speed_on_pressure_level():
+    ds = xr.Dataset({"U_850": ("x", [3.0]), "V_850": ("x", [4.0])})
+    assert compute_derived(ds, "SP_850").item() == pytest.approx(5.0)
+
+
+def test_derived_param_on_pressure_level_drops_components():
+    ds = xr.Dataset(
+        {"U_850": _make_cumul([0], [3.0]), "V_850": _make_cumul([0], [4.0])}
+    )
+    result = _disaggregated_and_derived_params(ds, steps=[0], params=["SP_850"])
+    assert set(result.data_vars) == {"SP_850"}
+    assert result["SP_850"].item() == pytest.approx(5.0)
+
+
+def test_grib_selections_group_pressure_levels_by_variable():
+    """T at 500 and 850 hPa should be batched into a single earthkit selection;
+    surface params use their own selection regardless of ordering."""
+    selections = _grib_selections(["T_2M", "T_850", "T_500", "SP_700"])
+
+    # one selection covers T_2M (surface), found by absence of a level filter
+    surface = [s for s in selections if "vertical.level" not in s]
+    assert len(surface) == 1
+    assert {"T_2M", "2t"} & set(surface[0]["parameter.variable"])
+
+    # T at both pressure levels is batched into exactly one selection
+    t_pressure = [
+        s
+        for s in selections
+        if "vertical.level" in s and "T" in s.get("parameter.variable", [])
+    ]
+    assert len(t_pressure) == 1
+    assert set(t_pressure[0]["vertical.level"]) == {500, 850}
+    assert t_pressure[0]["vertical.level_type"] == "pressure"
+
+    # SP_700 contributes a separate pressure-level selection at 700 hPa
+    sp_pressure = [
+        s
+        for s in selections
+        if "vertical.level" in s and "SP" in s.get("parameter.variable", [])
+    ]
+    assert len(sp_pressure) == 1
+    assert 700 in sp_pressure[0]["vertical.level"]
+
+
+def test_rename_ifs_pressure_levels():
+    ds = xr.Dataset(
+        {"t_850": ("x", [1.0]), "q_700": ("x", [1.0]), "T_2M": ("x", [1.0])}
+    )
+    assert set(_rename_ifs_pressure_levels(ds).data_vars) == {"T_850", "QV_700", "T_2M"}
+
+
+def test_mask_below_ground():
+    ds = xr.Dataset(
+        {
+            "T_850": ("x", [280.0, 281.0, 282.0]),
+            "T_500": ("x", [250.0, 251.0, 252.0]),
+            "T_2M": ("x", [290.0, 291.0, 292.0]),
+            "PS": ("x", [95000.0, 85000.0, 80000.0]),
+        }
+    )
+    out = mask_below_ground(ds, ["T_850", "T_500", "T_2M"])
+    np.testing.assert_array_equal(out["T_850"].isnull(), [False, False, True])
+    assert out["T_500"].notnull().all() and out["T_2M"].notnull().all()
+
+
+def test_mask_below_ground_without_ps_warns(caplog):
+    ds = xr.Dataset({"T_850": ("x", [280.0])})
+    with caplog.at_level("WARNING"):
+        out = mask_below_ground(ds, ["T_850"])
+    assert out["T_850"].notnull().all()
+    assert "not masked" in caplog.text
+
+
+def test_analysis_zarr_masks_pressure_levels_below_ground(tmp_path):
+    """Pressure levels below ground (PS < level) are NaN in the truth, incl.
+    params derived from them; PS itself is only returned when requested."""
+    root = tmp_path / "kenda.zarr"
+    ps = np.array([100000.0, 90000.0, 80000.0, 70000.0])
+    _write_analysis_zarr(
+        root,
+        {
+            "T_850": 280.0,
+            "U_850": 3.0,
+            "V_850": 4.0,
+            "T_500": 250.0,
+            "PS": ps,
+            "FIS": 0.0,
+        },
+    )
+
+    truth = load_truth_data(
+        root, datetime(2025, 11, 1), [0, 1], ["T_850", "SP_850", "T_500"]
+    )
+
+    assert set(truth.data_vars) == {"T_850", "SP_850", "T_500"}
+    below_ground = [False, False, True, True]
+    for p in ["T_850", "SP_850"]:
+        np.testing.assert_array_equal(
+            truth[p].isel(time=0).isnull().values, below_ground
+        )
+    assert truth["T_500"].notnull().all()
+
+
+def test_analysis_zarr_with_ifs_names_maps_pressure_levels(tmp_path):
+    root = tmp_path / "aifs-ea-an-test.zarr"
+    _write_analysis_zarr(root, {"t_850": 280.0, "sp": 90000.0, "z": 0.0})
+
+    truth = load_truth_data(root, datetime(2025, 11, 1), [0], ["T_850"])
+
+    assert set(truth.data_vars) == {"T_850"}
+    assert truth["T_850"].notnull().all()
+
+
+def test_collect_icon_archive_files_adds_existing_pressure_level_files(
+    tmp_path, caplog
+):
+    grib_dir = tmp_path / "ICON-CH1-EPS" / "FCST25" / "25031300_123" / "grib"
+    grib_dir.mkdir(parents=True)
+    for name in ["i1eff00000000_000", "i1eff00000000_000p", "i1eff00060000_000"]:
+        (grib_dir / name).touch()
+
+    files = _collect_icon_archive_files(
+        tmp_path / "ICON-CH1-EPS", datetime(2025, 3, 13), [0, 6], pressure_levels=True
+    )
+
+    assert [f.name for f in files] == [
+        "i1eff00000000_000",
+        "i1eff00060000_000",
+        "i1eff00000000_000p",
+    ]
+    assert "1 of 2 pressure-level files missing" in caplog.text
+    surface_only = _collect_icon_archive_files(
+        tmp_path / "ICON-CH1-EPS", datetime(2025, 3, 13), [0, 6]
+    )
+    assert len(surface_only) == 2
+
+
+def _upper_air_ds(level=850):
+    return xr.Dataset(
+        {
+            f"T_{level}": ("x", [283.15, 263.15]),
+            f"QV_{level}": ("x", [0.008, 0.001]),
+            f"U_{level}": ("x", [0.0, -5.0]),
+            f"V_{level}": ("x", [-10.0, 0.0]),
+            f"FI_{level}": ("x", [9.80665 * 1500.0, 9.80665 * 1400.0]),
+        }
+    )
+
+
+def test_compute_derived_upper_air_diagnostics_match_earthkit():
+    ds = _upper_air_ds(850)
+    t, q, p = ds["T_850"].values, ds["QV_850"].values, 85000.0
+
+    np.testing.assert_allclose(
+        compute_derived(ds, "RELHUM_850"),
+        ekmt.relative_humidity_from_specific_humidity(t, q, p),
+    )
+    np.testing.assert_allclose(
+        compute_derived(ds, "TD_850"), ekmt.dewpoint_from_specific_humidity(q, p)
+    )
+    np.testing.assert_allclose(
+        compute_derived(ds, "THETAE_850"), ekmt.ept_from_specific_humidity(t, q, p)
+    )
+    np.testing.assert_allclose(compute_derived(ds, "GH_850"), [1500.0, 1400.0])
+    # wind from the north (V < 0) → 0 deg, from the east (U < 0) → 90 deg
+    np.testing.assert_allclose(compute_derived(ds, "DD_850"), [0.0, 90.0])
+    assert compute_derived(ds, "RELHUM_850").attrs["parameter"]["units"] == "%"
+
+
+def test_compute_derived_upper_air_uses_level_pressure():
+    """Same T and QV on a higher level (lower pressure) → lower relative humidity."""
+    rh_850 = compute_derived(_upper_air_ds(850), "RELHUM_850")
+    rh_500 = compute_derived(_upper_air_ds(500), "RELHUM_500")
+    assert (rh_500.values < rh_850.values).all()
+
+
+def test_analysis_zarr_derives_upper_air_diagnostics_masked_below_ground(tmp_path):
+    root = tmp_path / "kenda.zarr"
+    ps = np.array([100000.0, 90000.0, 80000.0, 70000.0])
+    _write_analysis_zarr(
+        root, {"T_850": 280.0, "QV_850": 0.005, "FI_850": 14000.0, "PS": ps, "FIS": 0.0}
+    )
+
+    truth = load_truth_data(
+        root, datetime(2025, 11, 1), [0], ["RELHUM_850", "TD_850", "GH_850"]
+    )
+
+    assert set(truth.data_vars) == {"RELHUM_850", "TD_850", "GH_850"}
+    for p in truth.data_vars:
+        np.testing.assert_array_equal(
+            truth[p].isel(time=0).isnull().values, [False, False, True, True]
+        )
+
+
+# ---------------------------------------------------------------------------
+# _compute_ensemble_mean
+# ---------------------------------------------------------------------------
+
+
+def test_ensemble_mean_missing_pl_var_averaged_over_contributors():
+    """A pressure-level variable absent from some members is included in the
+    result and averaged only over the members that have it; a warning is logged."""
+    m1 = xr.Dataset({"T_2M": ("x", [280.0, 282.0]), "T_850": ("x", [265.0, 267.0])})
+    m2 = xr.Dataset({"T_2M": ("x", [284.0, 286.0])})  # no T_850
+
+    result = _compute_ensemble_mean([m1, m2], derive_params=[])
+
+    assert set(result.data_vars) == {"T_2M", "T_850"}
+    np.testing.assert_allclose(result["T_2M"].values, [282.0, 284.0])
+    np.testing.assert_allclose(result["T_850"].values, [265.0, 267.0])
+
+
+def test_ensemble_mean_missing_pl_var_logs_warning(caplog):
+    m1 = xr.Dataset({"T_2M": ("x", [280.0]), "T_850": ("x", [265.0])})
+    m2 = xr.Dataset({"T_2M": ("x", [284.0])})
+
+    with caplog.at_level("WARNING"):
+        _compute_ensemble_mean([m1, m2], derive_params=[])
+
+    assert "T_850" in caplog.text
+    assert "1 of 2" in caplog.text
+
+
+def test_ensemble_mean_sp_derived_per_member_then_averaged():
+    """SP_850 pre-derived per member is averaged as-is, not recomputed from
+    the mean wind (which would give a different, slightly lower value)."""
+    # m1: U=3,V=4 → SP=5;  m2: U=5,V=12 → SP=13;  per-member mean = 9
+    # from mean U=4,V=8: SP = sqrt(80) ≈ 8.94  (wrong)
+    m1 = xr.Dataset(
+        {"U_850": ("x", [3.0]), "V_850": ("x", [4.0]), "SP_850": ("x", [5.0])}
+    )
+    m2 = xr.Dataset(
+        {"U_850": ("x", [5.0]), "V_850": ("x", [12.0]), "SP_850": ("x", [13.0])}
+    )
+
+    result = _compute_ensemble_mean([m1, m2], derive_params=["SP_850"])
+
+    np.testing.assert_allclose(result["SP_850"].values, [9.0])
+
+
+def test_ensemble_mean_outer_join_missing_lead_time():
+    """A lead time absent from one member is included and averaged over contributors only."""
+    step0 = np.timedelta64(0, "h")
+    step6 = np.timedelta64(6, "h")
+    m1 = xr.Dataset(
+        {
+            "T_2M": xr.DataArray(
+                [280.0, 282.0], dims=("step",), coords={"step": [step0, step6]}
+            )
+        }
+    )
+    m2 = xr.Dataset(
+        {"T_2M": xr.DataArray([284.0], dims=("step",), coords={"step": [step0]})}
+    )
+
+    result = _compute_ensemble_mean([m1, m2], derive_params=[])
+
+    # step 0: both members → (280 + 284) / 2 = 282
+    assert float(result["T_2M"].sel(step=step0)) == pytest.approx(282.0)
+    # step 6: m1 only → 282
+    assert float(result["T_2M"].sel(step=step6)) == pytest.approx(282.0)
+
+
+def test_ensemble_mean_dd_from_mean_wind():
+    """DD_10M is derived from mean U/V after averaging, not averaged per member.
+    350° and 10° should give ~0° (FROM N), not 180° (FROM S)."""
+    angle = np.deg2rad(10.0)
+    # Wind FROM 350°: U = +sin(10°), V = -cos(10°)
+    # Wind FROM  10°: U = -sin(10°), V = -cos(10°)
+    # Mean U = 0, mean V = -cos(10°)  →  DD = 0° (FROM N)
+    m1 = xr.Dataset({"U_10M": ("x", [np.sin(angle)]), "V_10M": ("x", [-np.cos(angle)])})
+    m2 = xr.Dataset(
+        {"U_10M": ("x", [-np.sin(angle)]), "V_10M": ("x", [-np.cos(angle)])}
+    )
+
+    result = _compute_ensemble_mean([m1, m2], derive_params=["DD_10M"])
+
+    assert "DD_10M" in result.data_vars
+    dd = float(result["DD_10M"].values[0]) % 360
+    assert dd == pytest.approx(0.0, abs=1.0)
+
+
+# ---------------------------------------------------------------------------
+# _load_icon_baseline_from_grib (ensemble mean path)
+# ---------------------------------------------------------------------------
+
+
+def test_load_icon_baseline_derives_sp_per_member_before_averaging(tmp_path):
+    """SP_850 is derived per member before averaging, not from mean wind components.
+
+    m1: U=3,V=4 → SP=5;  m2: U=5,V=12 → SP=13;  per-member mean = 9.
+    If SP were derived from mean U/V (4,8), the result would be sqrt(80) ≈ 8.94.
+    """
+    root = tmp_path / "ICON-CH1-EPS"
+    datasets = [
+        xr.Dataset({"U_850": ("values", [3.0]), "V_850": ("values", [4.0])}),
+        xr.Dataset({"U_850": ("values", [5.0]), "V_850": ("values", [12.0])}),
+    ]
+    with (
+        patch("data_input._discover_icon_member_ids", return_value=["001", "002"]),
+        patch("data_input._collect_icon_archive_files", return_value=[]),
+        patch("data_input._load_forecast_data_from_grib", side_effect=datasets),
+        patch("data_input._fetch_icon_const_grib", side_effect=Exception("no const")),
+    ):
+        result = _load_icon_baseline_from_grib(
+            root,
+            datetime(2025, 1, 1),
+            [24],
+            params=["U_850", "V_850"],
+            member="mean",
+            requested_params=["SP_850", "U_850", "V_850"],
+        )
+
+    assert "SP_850" in result.data_vars
+    np.testing.assert_allclose(float(result["SP_850"].values[0]), 9.0)

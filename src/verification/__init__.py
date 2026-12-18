@@ -27,8 +27,12 @@ _LAPSE_RATE_PARAMS: dict[str, tuple[float, str]] = {
     "PS": (_PS_LAPSE_RATE, "Pa"),
 }
 
-# Angles in degrees: continuous scores use the shortest angular error.
-CIRCULAR_PARAMS: frozenset[str] = frozenset({"DD_10M"})
+
+def is_circular(param: str) -> bool:
+    """Whether a param is an angle in degrees (DD_10M, DD_850, DD_500, ...)."""
+    return param == "DD_10M" or re.fullmatch(r"DD_\d+", param) is not None
+
+
 # Class codes (WMO code table 4.201 for PTYPE): only the contingency tables of
 # the thresholds are meaningful, the continuous scores are NaN.
 CATEGORICAL_PARAMS: frozenset[str] = frozenset({"PTYPE"})
@@ -351,6 +355,14 @@ def _compute_statistics(
     return stats
 
 
+def _count_points(valid: xr.DataArray, dim: list[str], source: str) -> xr.DataArray:
+    """Number of valid points over ``dim``, as float so it can be aggregated like
+    the other metrics."""
+    da = valid.sum(dim=dim).astype("float64").expand_dims({"source": [source]})
+    da.attrs = {"units": "1", "long_name": "number of valid points"}
+    return da
+
+
 def _merge_metrics(ds: xr.Dataset, num_workers: int = 4) -> xr.Dataset:
     out = xr.merge(ds, compat="no_conflicts")
     if "forecast_reference_time" not in out.dims:
@@ -381,12 +393,16 @@ def _obs_only_statistics(
         if param in fcst.data_vars:
             continue
         LOG.info("Parameter %s only in obs: computing obs statistics only", param)
+        obs_param = obs[param].where(masks).where(station_masks)
         obs_stats = _compute_statistics(
-            obs[param].where(masks).where(station_masks),
+            obs_param,
             prefix=param + ".",
             source=obs_label,
             dim=dim,
-            circular=param in CIRCULAR_PARAMS,
+            circular=is_circular(param),
+        )
+        obs_stats[f"{param}.n_points"] = _count_points(
+            obs_param.notnull(), dim, obs_label
         )
         if "forecast_reference_time" in fcst.coords:
             obs_stats = obs_stats.assign_coords(
@@ -394,6 +410,24 @@ def _obs_only_statistics(
             )
         stats.append(_merge_metrics([obs_stats], num_workers=num_workers))
     return stats
+
+
+def mask_forecast_where_truth_missing(
+    fcst: xr.Dataset, truth: xr.Dataset, params: list[str]
+) -> xr.Dataset:
+    """Set ``params`` of the forecast to NaN where the truth has no value.
+
+    Used for pressure-level params, whose truth is masked below ground, so that
+    the forecast statistics (mean, var, ...) cover the same points as the scores.
+    ``truth`` must be aligned to the forecast lead times (``truth.sel(time=fcst
+    ["valid_time"])``).
+    """
+    fcst = fcst.copy()
+    for param in params:
+        if param in fcst.data_vars and param in truth.data_vars:
+            valid = truth[param].notnull().reset_coords(drop=True)
+            fcst[param] = fcst[param].where(valid)
+    return fcst
 
 
 def _create_station_group_masks(
@@ -499,7 +533,7 @@ def verify(
         dimensions. Default is 0.0 to require that competing forecasts are
         evaluated on exactly the same set of observations.
 
-    Parameters in ``CIRCULAR_PARAMS`` (wind direction) are scored on the shortest
+    Circular parameters (wind direction, see ``is_circular``) are scored on the shortest
     angular error. Parameters in ``CATEGORICAL_PARAMS`` (precipitation type) only get
     the contingency tables of their thresholds; their continuous scores are NaN.
 
@@ -587,7 +621,7 @@ def verify(
             source=fcst_label,
             dim=dim,
             thresholds=thresholds,
-            circular=param in CIRCULAR_PARAMS,
+            circular=is_circular(param),
             categorical=param in CATEGORICAL_PARAMS,
         ).where(~too_many_missing)
         fcst_stats = _compute_statistics(
@@ -595,14 +629,24 @@ def verify(
             prefix=param + ".",
             source=fcst_label,
             dim=dim,
-            circular=param in CIRCULAR_PARAMS,
+            circular=is_circular(param),
         ).where(~too_many_missing)
         obs_stats = _compute_statistics(
             obs_param,
             prefix=param + ".",
             source=obs_label,
             dim=dim,
-            circular=param in CIRCULAR_PARAMS,
+            circular=is_circular(param),
+        )
+        # Number of points behind the scores, per region, station group and lead
+        # time: where forecast and truth both have a value (forecast source), and
+        # where the truth has a value (truth source). Missing points (e.g. pressure
+        # levels below ground) are skipped by all scores and statistics.
+        fcst_stats[f"{param}.n_points"] = _count_points(
+            fcst_param.notnull() & obs_param.notnull(), dim, fcst_label
+        )
+        obs_stats[f"{param}.n_points"] = _count_points(
+            obs_param.notnull(), dim, obs_label
         )
         param_statistics = xr.concat([fcst_stats, obs_stats], dim="source")
         # Single compute per parameter: score + statistics share fcst_param/obs_param
