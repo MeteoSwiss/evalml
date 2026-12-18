@@ -790,6 +790,29 @@ def test_ensemble_mean_sp_derived_per_member_then_averaged():
     np.testing.assert_allclose(result["SP_850"].values, [9.0])
 
 
+def test_ensemble_mean_outer_join_missing_lead_time():
+    """A lead time absent from one member is included and averaged over contributors only."""
+    step0 = np.timedelta64(0, "h")
+    step6 = np.timedelta64(6, "h")
+    m1 = xr.Dataset(
+        {
+            "T_2M": xr.DataArray(
+                [280.0, 282.0], dims=("step",), coords={"step": [step0, step6]}
+            )
+        }
+    )
+    m2 = xr.Dataset(
+        {"T_2M": xr.DataArray([284.0], dims=("step",), coords={"step": [step0]})}
+    )
+
+    result = _compute_ensemble_mean([m1, m2], derive_params=[])
+
+    # step 0: both members → (280 + 284) / 2 = 282
+    assert float(result["T_2M"].sel(step=step0)) == pytest.approx(282.0)
+    # step 6: m1 only → 282
+    assert float(result["T_2M"].sel(step=step6)) == pytest.approx(282.0)
+
+
 def test_ensemble_mean_dd_from_mean_wind():
     """DD_10M is derived from mean U/V after averaging, not averaged per member.
     350° and 10° should give ~0° (FROM N), not 180° (FROM S)."""
