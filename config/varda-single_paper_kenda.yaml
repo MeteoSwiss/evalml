@@ -24,16 +24,9 @@ runs:
         # TODO pin a release tag once the plugins are versioned. Do not pin the main branch to avoid stale code (changes do to main to not change the evalml hash)
         - git+https://github.com/MeteoSwiss/anemoi-plugins-meteoswiss.git@b4835d76346e1e5ec0181884520da00e317fbfbc
       forecaster:
-        checkpoint: keen-bay
+        checkpoint: soft-trough
         config: resources/inference/configs/sgm-multidataset-forecaster-global-ich1-oper.yaml
         steps: 0/120/6
-  # the same keen-bay run as the downscaler's forecaster above (one inference), scored
-  # on its own at 6-hourly lead times
-  - forecaster:
-      checkpoint: keen-bay
-      label: Varda-single 6h
-      config: resources/inference/configs/sgm-multidataset-forecaster-global-ich1-oper.yaml
-      steps: 0/120/6
   - forecaster:
       checkpoint: https://huggingface.co/ecmwf/aifs-single-1.1/resolve/main/aifs-single-mse-1.1.ckpt
       label: AIFS-single-1.1
@@ -132,7 +125,7 @@ experiment:
     seasons: ["all", "DJF", "MAM", "JJA", "SON"]
     # score maps loop over all reference times: skip the ensemble means, the 1h
     # downscaler and the other models; the paper shows the 6h forecaster vs ICON-CH1
-    participants: ["Varda-single 6h", "ICON-CH1-CTRL"]
+    participants: ["Varda-single", "ICON-CH1-CTRL"]
 
 locations:
   output_root: output/
