@@ -7,6 +7,8 @@ import numpy as np
 import pytest
 import xarray as xr
 
+from unittest.mock import patch
+
 from data_input import (
     accumulate_from_hourly,
     _compute_ensemble_mean,
@@ -15,6 +17,7 @@ from data_input import (
     _disaggregated_and_derived_params,
     _ensure_accum_ic,
     _grib_selections,
+    _load_icon_baseline_from_grib,
     _rename_ifs_pressure_levels,
     _mask_icon_missing_values,
     compute_derived,
@@ -804,3 +807,38 @@ def test_ensemble_mean_dd_from_mean_wind():
     assert "DD_10M" in result.data_vars
     dd = float(result["DD_10M"].values[0]) % 360
     assert dd == pytest.approx(0.0, abs=1.0)
+
+
+# ---------------------------------------------------------------------------
+# _load_icon_baseline_from_grib (ensemble mean path)
+# ---------------------------------------------------------------------------
+
+
+def test_load_icon_baseline_derives_sp_per_member_before_averaging(tmp_path):
+    """SP_850 is derived per member before averaging, not from mean wind components.
+
+    m1: U=3,V=4 → SP=5;  m2: U=5,V=12 → SP=13;  per-member mean = 9.
+    If SP were derived from mean U/V (4,8), the result would be sqrt(80) ≈ 8.94.
+    """
+    root = tmp_path / "ICON-CH1-EPS"
+    datasets = [
+        xr.Dataset({"U_850": ("values", [3.0]), "V_850": ("values", [4.0])}),
+        xr.Dataset({"U_850": ("values", [5.0]), "V_850": ("values", [12.0])}),
+    ]
+    with (
+        patch("data_input._discover_icon_member_ids", return_value=["001", "002"]),
+        patch("data_input._collect_icon_archive_files", return_value=[]),
+        patch("data_input._load_forecast_data_from_grib", side_effect=datasets),
+        patch("data_input._fetch_icon_const_grib", side_effect=Exception("no const")),
+    ):
+        result = _load_icon_baseline_from_grib(
+            root,
+            datetime(2025, 1, 1),
+            [24],
+            params=["U_850", "V_850"],
+            member="mean",
+            requested_params=["SP_850", "U_850", "V_850"],
+        )
+
+    assert "SP_850" in result.data_vars
+    np.testing.assert_allclose(float(result["SP_850"].values[0]), 9.0)
