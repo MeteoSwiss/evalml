@@ -42,7 +42,7 @@ def _(PROJECT_ROOT, Path):
         decode_metric as _decode_metric,
     )
 
-    m = load_manifest(PROJECT_ROOT / "output/manifests/manifest_varda-single_paper_analysis.json")
+    m = load_manifest(PROJECT_ROOT / "output/manifests/manifest_varda-single_paper_kenda.json")
     m.validate_request("figures")
 
     pairs = m.verif_paths()

@@ -121,7 +121,7 @@ def _(PROJECT_ROOT, mo, sys):
             )
         except Exception as _exc:
             _manifest_default = str(
-                PROJECT_ROOT / "output/manifests/manifest_varda-single_paper_stations.json"
+                PROJECT_ROOT / "output/manifests/manifest_varda-single_paper_smn.json"
             )
             print(
                 f"[publication_scorecard] manifest auto-discovery failed ({_exc}); "

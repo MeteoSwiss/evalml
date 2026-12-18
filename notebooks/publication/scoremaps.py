@@ -93,7 +93,7 @@ def _():
 def _(PROJECT_ROOT):
     from evalml.publication.manifest import load_manifest, figures_dir
 
-    m = load_manifest(PROJECT_ROOT / "output/manifests/manifest_varda-single_paper_forecaster_scoremaps.json")
+    m = load_manifest(PROJECT_ROOT / "output/manifests/manifest_varda-single_paper_kenda.json")
     _sm = m.publication.get("scoremaps") or {}
 
     # Configured case; override in-cell to retarget.
@@ -128,11 +128,7 @@ def _(PROJECT_ROOT):
     station_candidate_files = None
     station_baseline_files = None
     _station_manifests = [
-        PROJECT_ROOT / f"output/manifests/{name}"
-        for name in [
-            "manifest_varda-single_paper_forecaster_stations_scoremaps.json",
-            "manifest_varda-single_paper_forecaster_stations.json",
-        ]
+        PROJECT_ROOT / "output/manifests/manifest_varda-single_paper_smn.json",
     ]
     for _smp in _station_manifests:
         if not _smp.exists():
