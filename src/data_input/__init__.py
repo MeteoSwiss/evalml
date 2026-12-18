@@ -1704,23 +1704,23 @@ def _compute_ensemble_mean(
         for v in ds.data_vars:
             da = ds[v]
             finite = da.notnull()
-            da_filled = da.fillna(0.0)
+            # float32 is sufficient for verification metrics and halves sum memory
+            # vs the float64 that earthkit-data returns from GRIB.
+            da_f32 = da.fillna(0.0).astype(np.float32)
+            # uint8 count: 1 byte vs 4 for float32; safe for < 256 members.
+            count = finite.astype(np.uint8)
             if v not in running_sum:
-                running_sum[v] = da_filled
-                running_count[v] = finite.astype(np.float32)
+                running_sum[v] = da_f32
+                running_count[v] = count
                 n_contributors[v] = 1
             else:
                 # Align with outer join so lead times or grid points present
                 # in only some members are not silently dropped.
-                s, d = xr.align(running_sum[v], da_filled, join="outer", fill_value=0.0)
-                c, f = xr.align(
-                    running_count[v],
-                    finite.astype(np.float32),
-                    join="outer",
-                    fill_value=0.0,
-                )
-                running_sum[v] = s + d
-                running_count[v] = c + f
+                s, d = xr.align(running_sum[v], da_f32, join="outer", fill_value=0)
+                c, f = xr.align(running_count[v], count, join="outer", fill_value=0)
+                # Explicit casts keep dtypes stable across numpy promotion rules.
+                running_sum[v] = (s + d).astype(np.float32)
+                running_count[v] = (c + f).astype(np.uint8)
                 n_contributors[v] += 1
 
     if n_loaded == 0:
