@@ -43,6 +43,190 @@ function getSelected(id) {
   return choicesInstances[id] ? choicesInstances[id].getValue(true) : [];
 }
 
+// ---- System metrics tab ----
+
+const sysDataEl = document.getElementById("sysmetrics-data");
+const sysData = sysDataEl ? JSON.parse(sysDataEl.textContent) : [];
+
+if (sysData.length > 0) {
+  choicesInstances["sys-model-type-select"] = new Choices("#sys-model-type-select", {
+    searchEnabled: false,
+    removeItemButton: true,
+    shouldSort: false,
+    itemSelectText: "",
+    placeholder: false,
+  });
+  document.getElementById("sys-model-type-select").addEventListener("change", updateSysChart);
+
+  choicesInstances["sys-source-select"] = new Choices("#sys-source-select", {
+    searchEnabled: false,
+    removeItemButton: true,
+    shouldSort: false,
+    itemSelectText: "",
+    placeholder: false,
+  });
+  document.getElementById("sys-source-select").addEventListener("change", updateSysChart);
+
+  // Populate metric filter from the data, then initialise Choices on it
+  const sysMetricEl = document.getElementById("sys-metric-select");
+  [...new Set(sysData.map(d => d.metric))].sort().forEach(m => {
+    const opt = document.createElement("option");
+    opt.value = m;
+    opt.textContent = m;
+    opt.selected = true;
+    sysMetricEl.appendChild(opt);
+  });
+  choicesInstances["sys-metric-select"] = new Choices("#sys-metric-select", {
+    searchEnabled: false,
+    removeItemButton: true,
+    shouldSort: false,
+    itemSelectText: "",
+    placeholder: false,
+  });
+  document.getElementById("sys-metric-select").addEventListener("change", updateSysChart);
+
+  // Histogram of per-forecast values: one panel per metric, one colour per
+  // source / model type. Each panel is binned separately (a faceted chart would
+  // bin all metrics over their joint range). Bars of different series overlap.
+  sysData.forEach(d => { d.series = d.source + " (" + d.model_type + ")"; });
+  const SYS_SERIES = [...new Set(sysData.map(d => d.series))].sort();
+  const SYS_MAXBINS = 20;
+  // Vega-Lite's default categorical palette, fixed so that the separate panels
+  // and the HTML legend agree on the colours.
+  const SYS_COLORS = ["#4c78a8", "#f58518", "#e45756", "#72b7b2", "#54a24b",
+                      "#eeca3b", "#b279a2", "#ff9da6", "#9d755d", "#bab0ac"];
+  const sysColor = series => SYS_COLORS[SYS_SERIES.indexOf(series) % SYS_COLORS.length];
+
+  // Round a raw bin width up to 1, 2 or 5 times a power of ten.
+  function niceStep(raw) {
+    const mag = Math.pow(10, Math.floor(Math.log10(raw)));
+    const f = raw / mag;
+    return (f <= 1 ? 1 : f <= 2 ? 2 : f <= 5 ? 5 : 10) * mag;
+  }
+
+  // Bins of one metric's panel, returned as [lo, hi, step].
+  //  - percentages: fixed 0-100
+  //  - otherwise: the data range, extended to zero if the values lie closer to
+  //    zero than their spread; padded if all values are equal
+  function sysBins(metric, values) {
+    if (metric.endsWith("(%)")) return [0, 100, 5];
+    let lo = Math.min(...values);
+    let hi = Math.max(...values);
+    if (lo > 0 && lo < hi - lo) lo = 0;
+    if (hi === lo) {
+      const pad = Math.abs(hi) * 0.05 || 1;
+      lo -= pad;
+      hi += pad;
+    }
+    const step = niceStep((hi - lo) / SYS_MAXBINS);
+    lo = Math.floor(lo / step) * step;
+    hi = Math.max(Math.ceil(hi / step) * step, lo + step);
+    return [lo, hi, step];
+  }
+
+  // Bins are computed here rather than by Vega-Lite, so each panel has its own
+  // bins and x range.
+  function sysPanel(metric, rows) {
+    const [lo, hi, step] = sysBins(metric, rows.map(d => d.value));
+    const nbins = Math.round((hi - lo) / step);
+    const binned = rows.map(d => {
+      const i = Math.min(Math.max(Math.floor((d.value - lo) / step), 0), nbins - 1);
+      return { ...d, bin_start: lo + i * step, bin_end: lo + (i + 1) * step };
+    });
+    return {
+      data: { values: binned },
+      width: 300,
+      height: 200,
+      mark: { type: "bar", opacity: 0.6, binSpacing: 1 },
+      encoding: {
+        x: {
+          field: "bin_start",
+          type: "quantitative",
+          bin: "binned",
+          title: metric,
+          scale: { domain: [lo, hi] },
+        },
+        x2: { field: "bin_end" },
+        y: {
+          aggregate: "count",
+          type: "quantitative",
+          title: "Number of forecasts",
+          stack: null,
+          axis: { tickMinStep: 1 },
+        },
+        color: {
+          field: "series",
+          type: "nominal",
+          scale: { domain: SYS_SERIES, range: SYS_COLORS },
+          legend: null,
+        },
+        tooltip: [
+          { field: "series", type: "nominal", title: "Source (model type)" },
+          { field: "bin_start", type: "quantitative", title: "From" },
+          { field: "bin_end", type: "quantitative", title: "To" },
+          { aggregate: "count", type: "quantitative", title: "Forecasts" },
+        ],
+      },
+    };
+  }
+
+  function updateSysChart() {
+    const selectedModelTypes = getSelected("sys-model-type-select");
+    const selectedSources = getSelected("sys-source-select");
+    const selectedMetrics = getSelected("sys-metric-select");
+    const rows = sysData.filter(d =>
+      (selectedModelTypes.length === 0 || selectedModelTypes.includes(d.model_type)) &&
+      (selectedSources.length === 0 || selectedSources.includes(d.source)) &&
+      (selectedMetrics.length === 0 || selectedMetrics.includes(d.metric))
+    );
+    const target = document.getElementById("sys-vis");
+    const metrics = [...new Set(rows.map(d => d.metric))].sort();
+    if (metrics.length === 0) {
+      target.textContent = "No system metrics for the current selection.";
+      return;
+    }
+    // One single-view chart per metric: a Vega-Lite concat view reports a 0x0
+    // size, and browsers then show an empty SVG.
+    target.innerHTML = "";
+    const legend = document.createElement("div");
+    legend.style.cssText = "display:flex; flex-wrap:wrap; gap:1rem; font-size:0.8rem; margin-bottom:0.5rem;";
+    [...new Set(rows.map(d => d.series))].sort().forEach(series => {
+      const item = document.createElement("span");
+      const swatch = document.createElement("span");
+      swatch.style.cssText = "display:inline-block; width:12px; height:12px; margin-right:4px; opacity:0.6; vertical-align:middle; background:" + sysColor(series);
+      item.appendChild(swatch);
+      item.appendChild(document.createTextNode(series));
+      legend.appendChild(item);
+    });
+    target.appendChild(legend);
+    const grid = document.createElement("div");
+    grid.style.cssText = "display:flex; flex-wrap:wrap; gap:1rem;";
+    target.appendChild(grid);
+
+    console.log("[dashboard] system metrics: rendering " + metrics.length + " panel(s), " + rows.length + " value(s)");
+    Promise.all(metrics.map(m => {
+      const cell = document.createElement("div");
+      grid.appendChild(cell);
+      return vegaEmbed(cell, sysPanel(m, rows.filter(d => d.metric === m)), { actions: false, renderer: "svg" });
+    }))
+      .then(() => {
+        const svg = grid.querySelector("svg");
+        const r = svg ? svg.getBoundingClientRect() : null;
+        console.log("[dashboard] system metrics: rendered; first panel " + (r ? Math.round(r.width) + "x" + Math.round(r.height) : "missing"));
+      })
+      .catch(err => {
+        console.error("[dashboard] system metrics chart failed", err);
+        target.textContent = "System metrics chart failed: " + err;
+      });
+  }
+
+  // Render when the tab is shown: Vega does not lay out reliably in a hidden
+  // (display: none) container. The generic tab handler registered above runs
+  // first and makes the tab visible.
+  const sysTabBtn = document.querySelector('.tab-link[data-tab="tab_sysmetrics"]');
+  if (sysTabBtn) sysTabBtn.addEventListener("click", updateSysChart);
+  if (document.getElementById("tab_sysmetrics").classList.contains("active")) updateSysChart();
+}
 // ---------------------------------------------------------------------------
 // Data
 // ---------------------------------------------------------------------------

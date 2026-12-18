@@ -31,6 +31,27 @@ def _find_artifact_path(client, run_id, filename, path=""):
     return None
 
 
+def _download_checkpoint(client, model_version, dst):
+    """Download a model version's checkpoint, first from its registered source path.
+
+    Searching the run lists its subfolders, which makes MLflow >= 3 also search logged
+    models; servers such as mlstore refuse that without a login.
+    """
+    run_id, prefix = model_version.run_id, f"runs:/{model_version.run_id}/"
+    if model_version.source.startswith(prefix):
+        path = f"{model_version.source.removeprefix(prefix)}/{CHECKPOINT_FILENAME}"
+        try:
+            return client.download_artifacts(run_id, path.lstrip("/"), dst)
+        except Exception as e:
+            LOG.warning("Direct download failed (%s), searching the run's artifacts", e)
+    artifact_path = _find_artifact_path(client, run_id, CHECKPOINT_FILENAME)
+    if artifact_path is None:
+        raise FileNotFoundError(
+            f"Could not find '{CHECKPOINT_FILENAME}' in MLflow artifacts for run {run_id}"
+        )
+    return client.download_artifacts(run_id, artifact_path, dst)
+
+
 def main(args):
     run_uri = args.run_uri
     parsed_url = urlparse(run_uri)
@@ -59,17 +80,8 @@ def main(args):
                 model_version.run_id,
             )
             output_path = Path(args.output)
-            artifact_path = _find_artifact_path(
-                client, model_version.run_id, CHECKPOINT_FILENAME
-            )
-            if artifact_path is None:
-                raise FileNotFoundError(
-                    f"Could not find '{CHECKPOINT_FILENAME}' in MLflow artifacts for run {model_version.run_id}"
-                )
             local_path = Path(
-                client.download_artifacts(
-                    model_version.run_id, artifact_path, str(output_path.parent)
-                )
+                _download_checkpoint(client, model_version, str(output_path.parent))
             )
             if local_path != output_path:
                 shutil.move(str(local_path), str(output_path))

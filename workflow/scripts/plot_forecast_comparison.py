@@ -139,6 +139,7 @@ def main():
     base_param, accu = parse_aggregated_param(param)
     _, units = prepare_values(base_param, np.empty(0))
     style = get_style(base_param, units, accu=accu or 1)
+    units = units or style["style"].units  # no override, e.g. "%" for cloud cover
 
     for region_name, region_cfg in regions.items():
         LOG.info("Plotting region %s", region_name)
