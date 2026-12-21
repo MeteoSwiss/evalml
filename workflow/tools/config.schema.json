@@ -732,14 +732,30 @@
       "description": "Paths to input observation files for the MEC verification step.",
       "properties": {
         "ekf_root": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
           "description": "Root directory for EKF SYNOP files. Files are expected at {ekf_root}/{YYYYMM}/ekfSYNOP_{init}00.nc.",
-          "title": "Ekf Root",
-          "type": "string"
+          "title": "Ekf Root"
         },
         "mon_synop_root": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
           "description": "Root directory for monSYNOP files. Files are expected at {mon_synop_root}/{YYYYMMDDH}/monSYNOP.nc.",
-          "title": "Mon Synop Root",
-          "type": "string"
+          "title": "Mon Synop Root"
         },
         "ver_synop_root": {
           "description": "Root directory for reference verSYNOP files. Files are expected at {ver_synop_root}/verSYNOP_{init}00.nc.",
@@ -748,8 +764,6 @@
         }
       },
       "required": [
-        "ekf_root",
-        "mon_synop_root",
         "ver_synop_root"
       ],
       "title": "MecConfig",

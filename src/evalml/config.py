@@ -852,12 +852,12 @@ class Profile(BaseModel):
 class MecConfig(BaseModel):
     """Paths to input observation files for the MEC verification step."""
 
-    ekf_root: str = Field(
-        ...,
+    ekf_root: Optional[str] = Field(
+        None,
         description="Root directory for EKF SYNOP files. Files are expected at {ekf_root}/{YYYYMM}/ekfSYNOP_{init}00.nc.",
     )
-    mon_synop_root: str = Field(
-        ...,
+    mon_synop_root: Optional[str] = Field(
+        None,
         description="Root directory for monSYNOP files. Files are expected at {mon_synop_root}/{YYYYMMDDH}/monSYNOP.nc.",
     )
     ver_synop_root: str = Field(
