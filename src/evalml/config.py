@@ -674,6 +674,76 @@ class Stratification(BaseModel):
                     )
         return v
 
+    @model_validator(mode="after")
+    def validate_station_lists_root(self) -> "Stratification":
+        if self.station_lists_root is not None:
+            p = Path(self.station_lists_root)
+            if not p.is_absolute():
+                p = PROJECT_ROOT / p
+            if not p.is_dir():
+                raise ValueError(
+                    f"station_lists_root directory does not exist: {self.station_lists_root}"
+                )
+        return self
+
+    @model_validator(mode="after")
+    def validate_regions_resolvable(self) -> "Stratification":
+        """Check that every string region can be resolved to something.
+
+        When station_lists_root is not set, non-predefined regions fall through
+        to the shapefile path unchecked (shapefiles may live on a network mount
+        unavailable at config time).  When station_lists_root *is* set, a typo
+        like ``ch-a`` instead of ``ch-ai`` would silently fall through to a
+        non-existent shapefile, so the shapefile is checked too.
+        """
+        unresolved = []
+        sl_root = None
+        if self.station_lists_root is not None:
+            sl_root = Path(self.station_lists_root)
+            if not sl_root.is_absolute():
+                sl_root = PROJECT_ROOT / sl_root
+        for entry in self.regions:
+            if not isinstance(entry, str):
+                continue
+            if entry in PREDEFINED_REGIONS:
+                continue
+            if sl_root is not None and (sl_root / f"{entry}.txt").is_file():
+                continue
+            if self.root is not None:
+                if sl_root is None:
+                    continue
+                if (Path(self.root) / f"{entry}.shp").is_file():
+                    continue
+            unresolved.append(entry)
+        if unresolved:
+            hint = (
+                f"no station list file found under "
+                f"station_lists_root={self.station_lists_root!r}"
+            )
+            if self.root is not None:
+                hint += f" and no shapefile found under root={self.root!r}"
+            else:
+                hint += " and no shapefile root is configured"
+            raise ValueError(
+                f"Region(s) {unresolved} cannot be resolved: not a predefined name "
+                f"({list(PREDEFINED_REGIONS)}), {hint}."
+            )
+        return self
+
+    def has_station_list_regions(self) -> bool:
+        """Return True if any region resolves to a station-list file."""
+        if self.station_lists_root is None:
+            return False
+        p = Path(self.station_lists_root)
+        if not p.is_absolute():
+            p = PROJECT_ROOT / p
+        return any(
+            isinstance(entry, str)
+            and entry not in PREDEFINED_REGIONS
+            and (p / f"{entry}.txt").is_file()
+            for entry in self.regions
+        )
+
 
 class Dashboard(BaseModel):
     """Settings for the dashboard"""
@@ -1044,6 +1114,22 @@ class ConfigModel(BaseModel):
                 "ICON-CH1 or ICON-CH2 native grid; not supported: "
                 + ", ".join(unsupported)
                 + ". Disable spectra or remove these sources."
+            )
+        return self
+
+    @model_validator(mode="after")
+    def validate_station_list_truth(self) -> "ConfigModel":
+        """Station-list regions need station-based truth (jretrievedwh)."""
+        if self.experiment is None:
+            return self
+        if not self.experiment.stratification.has_station_list_regions():
+            return self
+        if self.truth is None or "jretrieve" not in self.truth.root:
+            truth_desc = self.truth.root if self.truth else "None"
+            raise ValueError(
+                "Station-list regions require station-based truth (jretrievedwh). "
+                f"Current truth: {truth_desc!r}. Either switch to station truth "
+                "or remove the station-list regions from experiment.stratification.regions."
             )
         return self
 

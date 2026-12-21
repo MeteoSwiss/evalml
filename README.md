@@ -305,7 +305,7 @@ Create one text file per region with one station code per line (blank lines and 
 starting with `#` are ignored):
 
 ```
-# resources/regions/ch-am.txt — Alpine Mountain Tops
+# resources/station_lists/ch-am.txt — Alpine Mountain Tops
 ATT
 CIM
 CMA
@@ -326,7 +326,7 @@ experiment:
       - ch-av         # station list from station_lists_root
       - ch-ai         # station list from station_lists_root
     root: /store_new/mch/msopr/ml/regions/Prognoseregionen_LV95_20220517
-    station_lists_root: resources/regions
+    station_lists_root: resources/station_lists
 ```
 
 Region names are resolved in order: predefined name, then station list file
@@ -337,7 +337,7 @@ Shapefiles and station lists can be freely mixed.
   gridded truth (KENDA zarr, INCA) raises an error.
 - Stations in the list that are absent from the truth data are silently ignored.
 - Pre-built station lists matching MOVERO's Alpine splits are provided in
-  `resources/regions/`: `ch-am.txt` (mountain tops), `ch-av.txt` (valley floors),
+  `resources/station_lists/`: `ch-am.txt` (mountain tops), `ch-av.txt` (valley floors),
   `ch-ai.txt` (slopes and passes).
 - Station-list regions are regular regions: they appear in scorecards (when
   `stratification: region`), the dashboard (when `region` is in

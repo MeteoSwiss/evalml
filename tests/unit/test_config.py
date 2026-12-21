@@ -1,7 +1,7 @@
 import pytest
 from pydantic import ValidationError
 
-from evalml.config import ConfigModel, SpectraConfig
+from evalml.config import ConfigModel, Stratification, SpectraConfig
 
 
 def test_example_config(example_config):
@@ -265,3 +265,65 @@ def test_spectra_init_hours_must_not_be_empty():
     with pytest.raises(ValidationError):
         SpectraConfig(init_hours=[])
     assert SpectraConfig(init_hours=[0, 12]).init_hours == [0, 12]
+
+
+def test_station_lists_root_must_exist(example_config):
+    """station_lists_root pointing to a non-existent directory is rejected."""
+    example_config["experiment"]["stratification"]["station_lists_root"] = (
+        "/no/such/directory"
+    )
+    with pytest.raises(ValueError, match="station_lists_root directory does not exist"):
+        ConfigModel.model_validate(example_config)
+
+
+def test_station_lists_root_accepts_valid_directory(example_config):
+    """station_lists_root pointing to a real directory is accepted."""
+    example_config["experiment"]["stratification"]["station_lists_root"] = (
+        "resources/station_lists"
+    )
+    example_config["experiment"]["stratification"]["regions"] = ["icon", "ch-am"]
+    cfg = ConfigModel.model_validate(example_config)
+    assert cfg.experiment.stratification.station_lists_root == "resources/station_lists"
+
+
+def test_station_list_region_requires_station_truth(example_config):
+    """Station-list regions with gridded truth (zarr) are rejected at config time."""
+    example_config["experiment"]["stratification"]["station_lists_root"] = (
+        "resources/station_lists"
+    )
+    example_config["experiment"]["stratification"]["regions"] = ["icon", "ch-am"]
+    example_config["truth"]["root"] = "/store/kenda.zarr"
+    with pytest.raises(ValueError, match="Station-list regions require station-based truth"):
+        ConfigModel.model_validate(example_config)
+
+
+def test_station_list_region_accepted_with_station_truth(example_config):
+    """Station-list regions with jretrievedwh truth are accepted."""
+    example_config["experiment"]["stratification"]["station_lists_root"] = (
+        "resources/station_lists"
+    )
+    example_config["experiment"]["stratification"]["regions"] = ["icon", "ch-am"]
+    cfg = ConfigModel.model_validate(example_config)
+    assert cfg.experiment.stratification.has_station_list_regions()
+
+
+def test_unresolvable_region_rejected_no_roots(example_config):
+    """A non-predefined region with no root and no station_lists_root is rejected."""
+    example_config["experiment"]["stratification"]["regions"] = [
+        "icon",
+        "no-such-region",
+    ]
+    example_config["experiment"]["stratification"].pop("root", None)
+    example_config["experiment"]["stratification"].pop("station_lists_root", None)
+    with pytest.raises(ValueError, match=r"Region\(s\).*'no-such-region'.*cannot be resolved"):
+        ConfigModel.model_validate(example_config)
+
+
+def test_typo_in_station_list_region_rejected(example_config):
+    """A typo like ch-a instead of ch-ai is caught when station_lists_root is set."""
+    example_config["experiment"]["stratification"]["station_lists_root"] = (
+        "resources/station_lists"
+    )
+    example_config["experiment"]["stratification"]["regions"] = ["icon", "ch-a"]
+    with pytest.raises(ValueError, match=r"Region\(s\).*'ch-a'.*cannot be resolved"):
+        ConfigModel.model_validate(example_config)
