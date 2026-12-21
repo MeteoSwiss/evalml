@@ -40,7 +40,11 @@ def main(args):
     leadtimes = ",".join(f"{h:02d}00" for h in lead_hours)
 
     # Render template with init_time and computed leadtimes
-    context = {"init_time": f"{args.init_time:%Y%m%d%H%M}", "leadtimes": leadtimes}
+    context = {
+        "init_time": f"{args.init_time:%Y%m%d%H%M}",
+        "leadtimes": leadtimes,
+        "prefix_in": args.prefix_in,
+    }
     template_path = Path(args.template)
     env = jinja2.Environment(loader=jinja2.FileSystemLoader(str(template_path.parent)))
     template = env.get_template(template_path.name)
@@ -84,6 +88,14 @@ if __name__ == "__main__":
         "--namelist",
         type=str,
         help="Full path to the output namelist file to be written.",
+    )
+
+    parser.add_argument(
+        "--prefix_in",
+        type=str,
+        choices=["obs", "ekf"],
+        default="obs",
+        help="Prefix of the MEC observation input file: 'obs' (obsSYNOP.nc from verSYNOP) or 'ekf' (ekfSYNOP.nc).",
     )
 
     args = parser.parse_args()

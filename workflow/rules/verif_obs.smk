@@ -38,6 +38,8 @@ if config["mec"] is not None:
     rule prepare_mec_input:
         """Collect reference verSYNOP observation files into the MEC input_obs directory.
         Optional: also copy EKF SYNOP and monSYNOP if paths are provided in config.
+        If ekf_root is set, MEC reads ekfSYNOP.nc instead of obsSYNOP.nc (see
+        generate_mec_namelist) and the EKF file becomes mandatory.
         """
         input:
             inference_ok=lambda wc: expand(
@@ -72,14 +74,11 @@ if config["mec"] is not None:
                 cp {params.ver_synop_root}/verSYNOP_${{init}}00.nc {output.obs_file}
                 echo "Copied verSYNOP to obsSYNOP.nc in {output.obs}"
 
-                # Optionally copy EKF if ekf_root is provided
+                # Copy EKF if ekf_root is provided. MEC then reads ekfSYNOP.nc (prefix_in='ekf'
+                # in the namelist), so a missing file is an error.
                 if [[ -n "{params.ekf_root}" ]] && [[ "{params.ekf_root}" != "None" ]]; then
-                    if [[ -f "{params.ekf_root}/${{ym}}/ekfSYNOP_${{init}}00.nc" ]]; then
-                        cp "{params.ekf_root}/${{ym}}/ekfSYNOP_${{init}}00.nc" "{output.obs}/ekfSYNOP.nc"
-                        echo "Copied ekfSYNOP to {output.obs}"
-                    else
-                        echo "WARNING: ekfSYNOP file not found at {params.ekf_root}/${{ym}}/ekfSYNOP_${{init}}00.nc" >&2
-                    fi
+                    cp "{params.ekf_root}/${{ym}}/ekfSYNOP_${{init}}00.nc" "{output.obs}/ekfSYNOP.nc"
+                    echo "Copied ekfSYNOP to {output.obs}"
                 else
                     echo "Skipping ekfSYNOP: ekf_root not configured"
                 fi
@@ -101,8 +100,8 @@ if config["mec"] is not None:
 
     rule link_mec_input:
         """For each reference time, create one file per source init time containing:
-        - Forecast fields valid at reference time (init + lead)
-        - Plus time-range variables (previous lead + current lead for differencing)
+        - Instantaneous forecast fields valid at the reference time (init + lead)
+        - tp at lead and at lead - precip_period of the same run, so MEC can difference them
         Files named YYYYMMDDHHMM.grib (source init time) in input_mod/
         """
         input:
@@ -130,6 +129,8 @@ if config["mec"] is not None:
             leads=lambda wc: " ".join(
                 str(l) for l in _parse_steps(RUN_CONFIGS[wc.run_id]["steps"])
             ),
+            # accumulation period (h) of the verified precipitation; only 6 h for now
+            precip_period=6,
         shell:
             """
             (
@@ -155,12 +156,15 @@ if config["mec"] is not None:
                     src_epoch=$(date -u -d "${{ref_init:0:4}}-${{ref_init:4:2}}-${{ref_init:6:2}}T${{ref_init:8:2}}:${{ref_init:10:2}}:00Z" +%s)
                     source_init=$(date -u -d "@$((src_epoch - lead * 3600))" +"%Y%m%d%H%M")
 
-                    # anemoi-inference writes: {{init}}/grib/{{date}}{{time_int}}_{{lead}}m.grib
-                    # The 'm' suffix denotes the full-resolution ICON output (all fields).
-                    # Files without 'm' contain only IFS global data.
+                    # anemoi-inference (Varda) writes one file per step type and lead:
+                    #   {{date}}{{time_int}}_{{lead}}m.grib  instantaneous fields (the 'm' is the step
+                    #                                     written in minutes, e.g. '6m')
+                    #   {{date}}{{time_int}}_{{lead}}.grib   tp only, accumulated from forecast start
+                    #                                     (stepRange 0-lead, in hours); absent at lead 0
                     src_date="${{source_init:0:8}}"
                     src_time_int=$((10#${{source_init:8:4}}))
-                    grib_file="$source_init/grib/${{src_date}}${{src_time_int}}_${{lead}}m.grib"
+                    src_prefix="$source_init/grib/${{src_date}}${{src_time_int}}"
+                    grib_file="${{src_prefix}}_${{lead}}m.grib"
 
                     # Output file: named by source_init (MEC replaces _FCR_TIMEMM_ with this)
                     output_file="mec/{wildcards.init_time}/input_mod/${{source_init}}.grib"
@@ -170,29 +174,39 @@ if config["mec"] is not None:
                         continue
                     fi
 
+                    # Instantaneous fields valid at the reference time
+                    inputs=("$grib_file")
+
+                    # Precipitation: MEC computes the {params.precip_period} h sum ending at the
+                    # reference time as tp(0->lead) - tp(0->lead-{params.precip_period}). Both totals
+                    # must come from the same run and sit in the same file.
+                    precip_period={params.precip_period}
+                    if [[ "$lead" -gt 0 ]]; then
+                        tp_cur="${{src_prefix}}_${{lead}}.grib"
+                        if [[ -e "$tp_cur" ]]; then
+                            inputs+=("$tp_cur")
+                            prev_lead=$((lead - precip_period))
+                            if [[ "$prev_lead" -gt 0 ]]; then
+                                tp_prev="${{src_prefix}}_${{prev_lead}}.grib"
+                                if [[ -e "$tp_prev" ]]; then
+                                    inputs+=("$tp_prev")
+                                else
+                                    echo "WARNING: $tp_prev not found, no ${{precip_period}} h precip for lead $lead" >&2
+                                fi
+                            fi
+                            # prev_lead == 0: tp(0->lead) already is the ${{precip_period}} h sum
+                        else
+                            echo "WARNING: $tp_cur not found, no precip for lead $lead" >&2
+                        fi
+                    fi
+
                     # Filter to only keep fields MEC needs. Extra fields (ccl, sdor, slor)
                     # with unusual level types cause MEC's GRIB scanner to crash.
                     MEC_FIELDS="sp/prmsl/u/v/t/q/z/2t/2d/10u/10v/lsm/tp"
                     tmp_file="${{output_file}}.tmp"
 
-                    if [[ "$lead" -eq 0 ]]; then
-                        # Lead 0: only current field, no time-range variable needed
-                        echo "Filtering $grib_file -> $output_file (lead $lead, valid at $ref_init)"
-                        grib_copy -w shortName=$MEC_FIELDS "$grib_file" "$tmp_file"
-                    else
-                        # Lead > 0: merge previous lead with current lead for time-range variables
-                        prev_lead=$((lead - 6))
-                        prev_grib="$source_init/grib/${{src_date}}${{src_time_int}}_${{prev_lead}}m.grib"
-
-                        if [[ -e "$prev_grib" ]]; then
-                            echo "Filtering+merging $prev_grib + $grib_file -> $output_file"
-                            echo "  (lead $prev_lead valid at $(date -u -d "@$((src_epoch - prev_lead * 3600))" +"%Y%m%d%H%M"), lead $lead valid at $ref_init)"
-                            grib_copy -w shortName=$MEC_FIELDS "$prev_grib" "$grib_file" "$tmp_file"
-                        else
-                            echo "WARNING: previous lead file $prev_grib not found, using current lead only"
-                            grib_copy -w shortName=$MEC_FIELDS "$grib_file" "$tmp_file"
-                        fi
-                    fi
+                    echo "lead $lead: ${{inputs[*]}} -> $output_file"
+                    grib_copy -w shortName=$MEC_FIELDS "${{inputs[@]}}" "$tmp_file"
 
                     # Fix step units: templates use minutes (0), MEC expects hours (1)
                     grib_set -s indicatorOfUnitOfTimeRange=1 "$tmp_file" "$output_file"
@@ -211,12 +225,16 @@ if config["mec"] is not None:
         localrule: True
         params:
             steps=lambda wc: RUN_CONFIGS[wc.run_id]["steps"],
+            # MEC reads ekfSYNOP.nc when ekf_root is configured (has 6 h precip obs),
+            # otherwise obsSYNOP.nc (copied from verSYNOP).
+            prefix_in="ekf" if config["mec"].get("ekf_root") else "obs",
         shell:
             """
             uv run {input.script} \
                 --steps {params.steps} \
                 --init_time {wildcards.init_time} \
                 --template {input.template} \
+                --prefix_in {params.prefix_in} \
                 --namelist {output.namelist}
             """
 
@@ -230,7 +248,6 @@ if config["mec"] is not None:
     #         export SARUS_IMAGESTORE=/users/paa/.parallax_imagestore
     #         sarus pull container-registry.meteoswiss.ch/mecctr/mec-container:0.1.0-main
     #         """
-
     rule run_mec:
         """Run the MEC executable for one initialisation time, producing a verSYNOP feedback file in fdbk_files/.
         TODO: Support not only 6h intervals for time-range variables such as precipitation.
@@ -261,7 +278,7 @@ if config["mec"] is not None:
                 export LM_HOST=balfrin-ln002
                 source /oprusers/osm/opr.inn/abs/mec.env
                 cp /oprusers/osm/opr.inn/abs/mec .
-                ./mec > ./mec_out.log 2>&1
+                ./mec >./mec_out.log 2>&1
                 cd -
 
                 # Run MEC using Sarus container (Alternative — currently hangs due to MPICH/OFI issue)
