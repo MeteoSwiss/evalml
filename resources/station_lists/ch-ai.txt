@@ -1,0 +1,16 @@
+# Alpine Slopes and Passes (from MOVERO predefined/surface-stations_ch-ai.lst)
+ABO
+ARO
+BEH
+BIV
+BUF
+CDM
+EVO
+GRC
+GRH
+GSB
+MAR
+MRP
+MVE
+OTL
+ROE

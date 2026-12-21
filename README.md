@@ -295,6 +295,54 @@ gets a station-group selector; scorecards and the standard plots use `all`.
   directory (e.g. `holdout_station_file: holdout_stations.csv` for the
   `nudge_toward_observation` filter).
 
+### Station-list regions
+
+In addition to shapefiles and bounding boxes, regions can be defined as explicit lists
+of station `nat_abbr`. This is useful for replicating station-based stratifications
+from other verification systems (e.g. MOVERO valley/mountain splits).
+
+Create one text file per region with one station code per line (blank lines and lines
+starting with `#` are ignored):
+
+```
+# resources/station_lists/ch-am.txt — Alpine Mountain Tops
+ATT
+CIM
+CMA
+JUN
+WFJ
+...
+```
+
+Then reference the directory via `station_lists_root` in the config:
+
+```yaml
+experiment:
+  stratification:
+    regions:
+      - icon          # predefined bounding box (domain)
+      - mittelland    # shapefile from root
+      - ch-am         # station list from station_lists_root
+      - ch-av         # station list from station_lists_root
+      - ch-ai         # station list from station_lists_root
+    root: /store_new/mch/msopr/ml/regions/Prognoseregionen_LV95_20220517
+    station_lists_root: resources/station_lists
+```
+
+Region names are resolved in order: predefined name, then station list file
+(`{station_lists_root}/{name}.txt`), then shapefile (`{root}/{name}.shp`).
+Shapefiles and station lists can be freely mixed.
+
+- Station-list regions require station truth (`jretrievedwh:`). Using them with
+  gridded truth (KENDA zarr, INCA) raises an error.
+- Stations in the list that are absent from the truth data are silently ignored.
+- Pre-built station lists matching MOVERO's Alpine splits are provided in
+  `resources/station_lists/`: `ch-am.txt` (mountain tops), `ch-av.txt` (valley floors),
+  `ch-ai.txt` (slopes and passes).
+- Station-list regions are regular regions: they appear in scorecards (when
+  `stratification: region`), the dashboard (when `region` is in
+  `dashboard.stratification`), and the per-region metric plots.
+
 
 ## Installation
 

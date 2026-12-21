@@ -136,6 +136,7 @@ class SpatialAggregationMasks(AggregationMasks):
 
 class ShapefileSpatialAggregationMasks(SpatialAggregationMasks):
     regions: dict[str, list[Polygon]]
+    station_list_regions: dict[str, list[str]]
 
     def __init__(
         self,
@@ -148,6 +149,7 @@ class ShapefileSpatialAggregationMasks(SpatialAggregationMasks):
         ).transform
 
         self.regions = {}
+        self.station_list_regions = {}
         for spec in regions:
             name = spec["name"]
             if spec["type"] == "bbox":
@@ -158,11 +160,16 @@ class ShapefileSpatialAggregationMasks(SpatialAggregationMasks):
                 self.regions[name] = [
                     transform(proj, record.geometry) for record in reader.records()
                 ]
+            elif spec["type"] == "station_list":
+                self.station_list_regions[name] = spec["stations"]
 
     def get_masks(self, lat: xr.DataArray, lon: xr.DataArray) -> xr.DataArray:
         masks = []
         for region_name, polygons in self.regions.items():
             mask = self._mask_from_polygons(polygons, lat, lon)
+            masks.append(mask.assign_coords(region=region_name))
+        for region_name, stations in self.station_list_regions.items():
+            mask = self._mask_from_station_list(stations, lon)
             masks.append(mask.assign_coords(region=region_name))
         return xr.concat(masks, dim="region")
 
@@ -173,6 +180,17 @@ class ShapefileSpatialAggregationMasks(SpatialAggregationMasks):
         mask = np.zeros(lon.shape, dtype=bool)
         for poly in polygons:
             mask |= contains_xy(poly, lon.values, lat.values)
+        return xr.DataArray(mask, coords=lon.coords, dims=lon.dims)
+
+    @staticmethod
+    def _mask_from_station_list(stations: list[str], lon: xr.DataArray) -> xr.DataArray:
+        if "values" not in lon.dims:
+            raise ValueError(
+                "Station-list regions require station-based truth (dimension 'values'). "
+                "They cannot be used with gridded truth data."
+            )
+        nat_abbr = lon.coords["values"].values
+        mask = np.isin(nat_abbr, stations)
         return xr.DataArray(mask, coords=lon.coords, dims=lon.dims)
 
 
