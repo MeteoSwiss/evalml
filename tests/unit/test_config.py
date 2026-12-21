@@ -1,7 +1,7 @@
 import pytest
 from pydantic import ValidationError
 
-from evalml.config import ConfigModel, Stratification, SpectraConfig
+from evalml.config import ConfigModel, SpectraConfig
 
 
 def test_example_config(example_config):
@@ -293,7 +293,9 @@ def test_station_list_region_requires_station_truth(example_config):
     )
     example_config["experiment"]["stratification"]["regions"] = ["icon", "ch-am"]
     example_config["truth"]["root"] = "/store/kenda.zarr"
-    with pytest.raises(ValueError, match="Station-list regions require station-based truth"):
+    with pytest.raises(
+        ValueError, match="Station-list regions require station-based truth"
+    ):
         ConfigModel.model_validate(example_config)
 
 
@@ -315,7 +317,9 @@ def test_unresolvable_region_rejected_no_roots(example_config):
     ]
     example_config["experiment"]["stratification"].pop("root", None)
     example_config["experiment"]["stratification"].pop("station_lists_root", None)
-    with pytest.raises(ValueError, match=r"Region\(s\).*'no-such-region'.*cannot be resolved"):
+    with pytest.raises(
+        ValueError, match=r"Region\(s\).*'no-such-region'.*cannot be resolved"
+    ):
         ConfigModel.model_validate(example_config)
 
 
