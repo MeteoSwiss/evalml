@@ -1,5 +1,6 @@
 import json
 import logging
+import os
 import re
 import urllib.request
 from collections.abc import Iterable
@@ -98,6 +99,110 @@ DERIVED_PARAMS: dict[str, tuple[str, ...]] = {
     "TOT_SNOW": ("SNOW_GSP",),
 }
 
+# Diagnostics on pressure levels: variable → components on the same level.
+# They are always derived (never read from GRIB), so that every source and the
+# truth use the same formulas (earthkit-meteo); e.g. ICON's native RELHUM is over
+# water, the derived one over the mixed phase.
+PRESSURE_LEVEL_DERIVED: dict[str, tuple[str, ...]] = {
+    "SP": ("U", "V"),  # wind speed
+    "DD": ("U", "V"),  # wind direction
+    "RELHUM": ("T", "QV"),  # relative humidity
+    "TD": ("QV",),  # dew point
+    "GH": ("FI",),  # geopotential height
+    "THETAE": ("T", "QV"),  # equivalent potential temperature
+}
+# Upper-air variables on pressure levels. They are named <VAR>_<hPa> (T_850, U_500,
+# QV_700, ...), as earthkit names pressure-level GRIB fields and as anemoi datasets
+# store them.
+PRESSURE_LEVEL_VARS: frozenset[str] = frozenset(
+    {"T", "U", "V", "QV", "FI", "OMEGA"} | set(PRESSURE_LEVEL_DERIVED)
+)
+# IFS shortNames of pressure-level variables (GRIB without the COSMO definitions,
+# ERA5/AIFS zarrs: t_850, q_700, z_500, ...).
+_IFS_TO_ICON_PL = {
+    "t": "T",
+    "u": "U",
+    "v": "V",
+    "q": "QV",
+    "z": "FI",
+    "w": "OMEGA",
+    "r": "RELHUM",
+}
+_ICON_TO_IFS_PL = {v: k for k, v in _IFS_TO_ICON_PL.items()}
+
+
+def parse_pressure_level_param(param: str) -> tuple[str, int] | None:
+    """Decompose a pressure-level param name into (variable, level in hPa).
+
+    'T_850'  → ('T', 850)
+    'SP_500' → ('SP', 500)
+    'T_2M'   → None (not a pressure level)
+    """
+    m = re.fullmatch(r"([A-Z]+)_(\d+)", param)
+    if m and m.group(1) in PRESSURE_LEVEL_VARS:
+        return m.group(1), int(m.group(2))
+    return None
+
+
+def derived_components(param: str) -> tuple[str, ...] | None:
+    """Components of a derived param, or None if the param is not derived.
+
+    Pressure-level diagnostics use components on the same level
+    (PRESSURE_LEVEL_DERIVED): 'SP_850' → ('U_850', 'V_850').
+    """
+    pl = parse_pressure_level_param(param)
+    if pl is not None:
+        if pl[0] in PRESSURE_LEVEL_DERIVED:
+            return tuple(f"{c}_{pl[1]}" for c in PRESSURE_LEVEL_DERIVED[pl[0]])
+        return None
+    return DERIVED_PARAMS.get(param)
+
+
+def _icon_to_ifs_name(param: str) -> str:
+    """IFS name of an ICON param, incl. pressure levels ('T_850' → 't_850')."""
+    pl = parse_pressure_level_param(param)
+    if pl is not None and pl[0] in _ICON_TO_IFS_PL:
+        return f"{_ICON_TO_IFS_PL[pl[0]]}_{pl[1]}"
+    return _ICON_TO_IFS.get(param, param)
+
+
+def _rename_ifs_pressure_levels(ds: xr.Dataset) -> xr.Dataset:
+    """Rename IFS-named pressure-level variables ('t_850' → 'T_850')."""
+    rename = {}
+    for name in ds.data_vars:
+        m = re.fullmatch(r"([a-z]+)_(\d+)", str(name))
+        if m and m.group(1) in _IFS_TO_ICON_PL:
+            rename[name] = f"{_IFS_TO_ICON_PL[m.group(1)]}_{m.group(2)}"
+    return ds.rename(rename)
+
+
+def mask_below_ground(ds: xr.Dataset, params: list[str]) -> xr.Dataset:
+    """Set pressure-level params to NaN where the level is below ground.
+
+    A level is below ground where the surface pressure ``PS`` (Pa) of ``ds`` is
+    lower than the level pressure. Analyses and models extrapolate there, so these
+    points are left out of the verification. Without ``PS``, nothing is masked.
+    """
+    pl_params = {
+        p: pl[1]
+        for p in params
+        if p in ds.data_vars and (pl := parse_pressure_level_param(p)) is not None
+    }
+    if not pl_params:
+        return ds
+    if "PS" not in ds.data_vars:
+        LOG.warning(
+            "No surface pressure (PS): below-ground points of %s are not masked.",
+            sorted(pl_params),
+        )
+        return ds
+    ds = ds.copy()
+    for p, level in pl_params.items():
+        ds[p] = ds[p].where(ds["PS"] >= level * 100.0)
+        LOG.debug("Masked %s where PS < %d hPa (level below ground).", p, level)
+    return ds
+
+
 # ICON writes -999.9 where CIN is undefined; physical values are >= 0.
 # Values at or below the threshold are treated as missing when loading forecasts.
 _ICON_MISSING_VALUE_THRESHOLDS: dict[str, float] = {"CIN_MU": -999.0, "CIN_ML": -999.0}
@@ -138,6 +243,56 @@ def _apply_elementwise(func: Callable, *args: xr.DataArray) -> xr.DataArray:
     return xr.apply_ufunc(flat, *args, dask="parallelized", output_dtypes=[np.float64])
 
 
+def _compute_pressure_level_derived(
+    ds: xr.Dataset, var: str, level: int
+) -> xr.DataArray:
+    """Diagnostic ``var`` on pressure level ``level`` (hPa) from its components
+    on the same level (PRESSURE_LEVEL_DERIVED)."""
+
+    def comp(name: str) -> xr.DataArray:
+        return ds[f"{name}_{level}"]
+
+    p = float(level) * 100.0  # Pa
+    if var == "SP":
+        da, units, name = (comp("U") ** 2 + comp("V") ** 2) ** 0.5, "m/s", "Wind speed"
+    elif var == "DD":
+        # Meteorological convention: direction the wind blows from, clockwise from North.
+        da = np.mod(np.degrees(np.arctan2(-comp("U"), -comp("V"))), 360.0)
+        units, name = "degrees", "Wind direction"
+    elif var == "RELHUM":
+        # Saturation over the mixed phase (water/ice), as in the IFS.
+        da = _apply_elementwise(
+            lambda t, q: ekmt.relative_humidity_from_specific_humidity(t, q, p),
+            comp("T"),
+            comp("QV"),
+        )
+        units, name = "%", "Relative humidity"
+    elif var == "TD":
+        da = _apply_elementwise(
+            lambda q: ekmt.dewpoint_from_specific_humidity(q, p), comp("QV")
+        )
+        units, name = "K", "Dew point temperature"
+    elif var == "GH":
+        da = ekdv.geopotential_height_from_geopotential(comp("FI"))
+        units, name = "m", "Geopotential height"
+    elif var == "THETAE":
+        da = _apply_elementwise(
+            lambda t, q: ekmt.ept_from_specific_humidity(t, q, p),
+            comp("T"),
+            comp("QV"),
+        )
+        units, name = "K", "Equivalent potential temperature"
+    else:
+        raise ValueError(f"No recipe for derived variable '{var}_{level}'")
+    da = da.copy()  # don't overwrite the attrs of a component
+    da.attrs["parameter"] = {
+        "shortName": f"{var}_{level}",
+        "units": units,
+        "name": f"{name} at {level} hPa",
+    }
+    return da
+
+
 def compute_derived(ds: xr.Dataset, param: str) -> xr.DataArray:
     """Compute a spatial derived variable from its components already in ds.
 
@@ -159,6 +314,9 @@ def compute_derived(ds: xr.Dataset, param: str) -> xr.DataArray:
             "name": "Wind speed",
         }
         return da
+    pl = parse_pressure_level_param(param)
+    if pl is not None and pl[0] in PRESSURE_LEVEL_DERIVED:
+        return _compute_pressure_level_derived(ds, *pl)
     if param == "DD_10M":
         # Meteorological convention: direction the wind blows from, clockwise from North.
         da = np.mod(np.degrees(np.arctan2(-ds["U_10M"], -ds["V_10M"])), 360.0)
@@ -205,6 +363,7 @@ def get_base_params(params: list[str], native: Iterable[str] = ()) -> list[str]:
     'SP_10M'    → {'U_10M', 'V_10M'}
     'TOT_PREC6' → {'TOT_PREC'}
     'T_2M'      → {'T_2M'}
+    'SP_850'    → {'U_850', 'V_850'}
 
     Two-step: resolve aggregated param names to base params, then resolve
     spatial derived params to their components. Derived params listed in
@@ -217,7 +376,7 @@ def get_base_params(params: list[str], native: Iterable[str] = ()) -> list[str]:
         {
             c
             for p in bases
-            for c in ((p,) if p in native else DERIVED_PARAMS.get(p, (p,)))
+            for c in ((p,) if p in native else (derived_components(p) or (p,)))
         }
     )
 
@@ -230,7 +389,12 @@ def get_grib_load_params(params: list[str]) -> list[str]:
     derived from its components (see _disaggregated_and_derived_params).
     """
     bases = {parse_aggregated_param(p)[0] for p in params}
-    derived = [p for p in bases if p in DERIVED_PARAMS]
+    # Pressure-level diagnostics are always derived (see PRESSURE_LEVEL_DERIVED).
+    derived = [
+        p
+        for p in bases
+        if derived_components(p) is not None and parse_pressure_level_param(p) is None
+    ]
     return list(dict.fromkeys(get_base_params(params) + derived))
 
 
@@ -295,12 +459,15 @@ def _fetch_icon_const_grib(model: str) -> Path:
             href = asset["href"]
             break
     LOG.info("Downloading %s constants to %s", model, cached)
-    tmp = cached.with_suffix(".tmp")
+    tmp = cached.with_name(cached.name + f".{os.getpid()}.tmp")
     try:
         urllib.request.urlretrieve(href, tmp)
         tmp.rename(cached)
     except Exception:
         tmp.unlink(missing_ok=True)
+        if cached.exists():
+            # Another parallel job already downloaded and renamed successfully.
+            return cached
         raise
     return cached
 
@@ -386,7 +553,7 @@ def _open_analysis_zarr(root: Path, params: list[str]) -> xr.Dataset:
     is_ifs = any(tag in root.name for tag in USE_IFS_NAMES)
 
     if is_ifs:
-        zarr_names = {p: _ICON_TO_IFS.get(p, p) for p in params_with_altitude}
+        zarr_names = {p: _icon_to_ifs_name(p) for p in params_with_altitude}
     else:
         zarr_names = {
             p: f"{p}_1H" if p in _ACCUMULATABLE_PARAMS else p
@@ -482,7 +649,16 @@ def open_truth_zarr(root: Path, params: list[str]) -> xr.Dataset:
     ``load_truth_data`` to avoid re-opening the store on every iteration.
     Only supported for ``.zarr`` roots.
     """
-    return _open_analysis_zarr(root, get_base_params(params))
+    return _open_analysis_zarr(root, _analysis_load_params(params))
+
+
+def _analysis_load_params(params: list[str]) -> list[str]:
+    """Params to load from an analysis: the base params, plus surface pressure
+    PS to mask below-ground pressure levels (see mask_below_ground)."""
+    load_params = get_base_params(params)
+    if any(parse_pressure_level_param(p) for p in params) and "PS" not in load_params:
+        load_params.append("PS")
+    return load_params
 
 
 def _load_analysis_data_from_zarr(
@@ -557,13 +733,19 @@ def _collect_ml_grib_files(root: Path, steps: list[int] | None = None) -> list[P
 
 
 def _collect_icon_archive_files(
-    root: Path, reftime: datetime, steps: list[int], member_id: str = "000"
+    root: Path,
+    reftime: datetime,
+    steps: list[int],
+    member_id: str = "000",
+    pressure_levels: bool = False,
 ) -> list[Path]:
     """Return surface GRIB files for one member of an ICON operational archive.
 
     `root` is the top-level ICON directory, e.g.
     ``/store_new/mch/msopr/osm/ICON-CH1-EPS``. The FCST<year> subdirectory
-    is derived automatically from `reftime`.
+    is derived automatically from `reftime`. With `pressure_levels`, the
+    pressure-level files (suffix ``p``, e.g. T/U/V/QV/FI at 500/700/850 hPa) are
+    added where they exist; the archive has none for the median member.
     """
     fcst_root = root / f"FCST{reftime:%y}"
     reftime_dirs = sorted(fcst_root.glob(f"{reftime:%y%m%d%H}_*"))
@@ -596,6 +778,18 @@ def _collect_icon_archive_files(
             len(missing),
             missing,
         )
+    if pressure_levels:
+        pl_files = [f.with_name(f"{f.name}p") for f in all_paths]
+        missing_pl = [f for f in pl_files if not f.exists()]
+        if missing_pl:
+            LOG.warning(
+                "%d of %d pressure-level files missing for member %s, e.g. %s",
+                len(missing_pl),
+                len(pl_files),
+                member_id,
+                missing_pl[0],
+            )
+        existing += [f for f in pl_files if f.exists()]
     return existing
 
 
@@ -610,7 +804,12 @@ def _discover_icon_member_ids(
     )
 
 
-def load_from_grib_file(file: str | list[str], sel_kwargs):
+def load_from_grib_file(file: str | list[str], sel_kwargs: dict | list[dict]):
+    """Load the fields matching ``sel_kwargs`` into a Dataset.
+
+    ``sel_kwargs`` can be a list of selections (e.g. surface fields, and upper-air
+    fields on given pressure levels); their fields are merged.
+    """
     # Coerce Path objects to str: earthkit-data unwraps a single-element list
     # into one File source without converting, and then fails on non-str paths.
     if isinstance(file, (list, tuple)):
@@ -618,7 +817,45 @@ def load_from_grib_file(file: str | list[str], sel_kwargs):
     else:
         file = str(file)
     fieldlist = ekd.from_source("file", file, lazily=True).to_fieldlist()
-    return fieldlist_to_xarray(fieldlist.sel(**sel_kwargs))
+    if isinstance(sel_kwargs, dict):
+        return fieldlist_to_xarray(fieldlist.sel(**sel_kwargs))
+    # Merge the selections as datasets: `+` on earthkit fieldlists drops fields.
+    return xr.merge(
+        [fieldlist_to_xarray(fieldlist.sel(**kw)) for kw in sel_kwargs],
+        compat="no_conflicts",
+        combine_attrs="drop_conflicts",
+        join="outer",
+    )
+
+
+def _grib_selections(params: list[str]) -> list[dict]:
+    """GRIB selections for ``params``: one for single-level fields, and one per
+    upper-air variable for the requested pressure levels ('T_850' → variable T
+    at 850 hPa), each also matching the IFS shortName (2t, t, q, ...)."""
+    plain: list[str] = []
+    levels: dict[str, set[int]] = {}
+    for p in params:
+        pl = parse_pressure_level_param(p)
+        if pl is None:
+            plain.append(p)
+        else:
+            levels.setdefault(pl[0], set()).add(pl[1])
+    selections = []
+    if plain:
+        names = list(
+            dict.fromkeys(plain + [_ICON_TO_IFS[p] for p in plain if p in _ICON_TO_IFS])
+        )
+        selections.append({"parameter.variable": names})
+    for var, lvls in levels.items():
+        names = [var] + ([_ICON_TO_IFS_PL[var]] if var in _ICON_TO_IFS_PL else [])
+        selections.append(
+            {
+                "parameter.variable": names,
+                "vertical.level_type": "pressure",
+                "vertical.level": sorted(lvls),
+            }
+        )
+    return selections
 
 
 def variable_name_profile(
@@ -750,14 +987,11 @@ def _load_forecast_data_from_grib(files: list[Path], params: list[str]) -> xr.Da
     Cumulative-from-start fields (e.g. TOT_PREC) are returned without
     disaggregation — that is the caller's responsibility.
     """
-    # Extend param selection to include IFS aliases so that global-model GRIB files
-    # (which use IFS shortNames like "tp", "2t") are also matched.
-    params_extended = list(
-        {p for p in params} | {_ICON_TO_IFS[p] for p in params if p in _ICON_TO_IFS}
-    )
-    ds = load_from_grib_file(files, {"parameter.variable": params_extended})
-
-    return _mask_icon_missing_values(rename_ifs_to_icon(ds, _IFS_TO_ICON))
+    # Selections include IFS aliases so that global-model GRIB files (which use
+    # IFS shortNames like "tp", "2t", "t") are also matched.
+    ds = load_from_grib_file(files, _grib_selections(params))
+    ds = _rename_ifs_pressure_levels(rename_ifs_to_icon(ds, _IFS_TO_ICON))
+    return _mask_icon_missing_values(ds)
 
 
 def _mask_icon_missing_values(ds: xr.Dataset) -> xr.Dataset:
@@ -967,16 +1201,23 @@ def load_truth_data(
 
     Pass ``lazy_ds`` (from ``open_truth_zarr``) to reuse a pre-opened zarr
     store across multiple reftimes instead of reopening it on every call.
+
+    Pressure-level params (T_850, ...) are NaN where the level is below ground,
+    according to the analysed surface pressure (see mask_below_ground).
     """
     kind = truth_type(root)
     if kind == "anemoi_dataset":
         LOG.info("Loading ground truth from an analysis zarr dataset...")
-        load_params = get_base_params(params)
+        load_params = _analysis_load_params(params)
         load_steps = get_steps(steps, params)
         ds = _load_analysis_data_from_zarr(
             root, reftime, load_steps, load_params, lazy_ds=lazy_ds
         )
+        # Mask the loaded fields, so that derived params (SP_850) are masked too.
+        ds = mask_below_ground(ds, load_params)
         truth = _analysis_to_truth(ds, reftime, steps, params)
+        if "PS" not in params:
+            truth = truth.drop_vars("PS", errors="ignore")
     elif kind == "jretrieve":
         LOG.info("Loading ground truth from JRetrieve...")
         truth = load_obs_data_from_jretrieve(
@@ -1424,12 +1665,112 @@ def _load_INCA_baseline_from_netcdf(
     return merged[list(params)]
 
 
+def _is_dd_param(param: str) -> bool:
+    """True for wind-direction params (DD_10M, DD_850, …): circular, not plain-averaged."""
+    pl = parse_pressure_level_param(param)
+    return param == "DD_10M" or (pl is not None and pl[0] == "DD")
+
+
+def _derive_member_params(ds: xr.Dataset, derive_params: list[str]) -> xr.Dataset:
+    """Derive non-DD diagnostics for one ensemble member before averaging.
+
+    DD params are excluded: averaging angles directly gives wrong circular means.
+    They are derived from the mean wind components in _compute_ensemble_mean instead.
+    """
+    for p in derive_params:
+        if _is_dd_param(p):
+            continue
+        comps = derived_components(p)
+        if comps is None:
+            continue
+        if p not in ds.data_vars and all(c in ds.data_vars for c in comps):
+            ds = ds.assign({p: compute_derived(ds, p)})
+    return ds
+
+
+def _compute_ensemble_mean(
+    members: Iterable[xr.Dataset],
+    derive_params: list[str],
+    label: str = "",
+) -> xr.Dataset:
+    """Average member datasets one at a time to bound peak memory.
+
+    Uses NaN-zero fill with a per-point finite-value count so that points or
+    lead times present in only some members are averaged over those members
+    rather than dropped (outer-join semantics).  Warns when any variable is
+    contributed by fewer than all loaded members.  DD parameters are derived
+    from the *mean* wind components after averaging so that the circular mean
+    is computed correctly (e.g. 350° + 10° → ~0°, not 180°).
+    """
+    n_loaded = 0
+    running_sum: dict[str, xr.DataArray] = {}
+    running_count: dict[str, xr.DataArray] = {}
+    n_contributors: dict[str, int] = {}
+
+    for ds in members:
+        n_loaded += 1
+        for v in ds.data_vars:
+            da = ds[v]
+            finite = da.notnull()
+            # float32 is sufficient for verification metrics and halves sum memory
+            # vs the float64 that earthkit-data returns from GRIB.
+            da_f32 = da.fillna(0.0).astype(np.float32)
+            # uint8 count: 1 byte vs 4 for float32; safe for < 256 members.
+            count = finite.astype(np.uint8)
+            if v not in running_sum:
+                running_sum[v] = da_f32
+                running_count[v] = count
+                n_contributors[v] = 1
+            else:
+                # Align with outer join so lead times or grid points present
+                # in only some members are not silently dropped.
+                s, d = xr.align(running_sum[v], da_f32, join="outer", fill_value=0)
+                c, f = xr.align(running_count[v], count, join="outer", fill_value=0)
+                # Explicit casts keep dtypes stable across numpy promotion rules.
+                running_sum[v] = (s + d).astype(np.float32)
+                running_count[v] = (c + f).astype(np.uint8)
+                n_contributors[v] += 1
+
+    if n_loaded == 0:
+        ctx = f" ({label})" if label else ""
+        raise ValueError(f"No ensemble members could be loaded{ctx}")
+    LOG.info("Ensemble mean computed over %d members.", n_loaded)
+
+    for v, n in n_contributors.items():
+        if n < n_loaded:
+            LOG.warning(
+                "Partial ensemble mean for %s: contributed by %d of %d loaded members.",
+                v,
+                n,
+                n_loaded,
+            )
+
+    result = xr.Dataset(
+        {
+            v: running_sum[v] / running_count[v].where(running_count[v] > 0)
+            for v in running_sum
+        }
+    )
+
+    # DD is derived from mean wind components (mean-vector direction) rather
+    # than averaged per-member, so the circular mean is correct.
+    for _p in derive_params:
+        if not _is_dd_param(_p):
+            continue
+        _comps = derived_components(_p)
+        if _comps is not None and all(c in result.data_vars for c in _comps):
+            result = result.assign({_p: compute_derived(result, _p)})
+
+    return result
+
+
 def _load_icon_baseline_from_grib(
     root: Path,
     reftime: datetime,
     steps: list[int],
     params: list[str],
     member: str = "000",
+    requested_params: list[str] | None = None,
 ) -> xr.Dataset:
     """Load an ICON-CH1-EPS or ICON-CH2-EPS baseline from the operational GRIB archive.
 
@@ -1438,44 +1779,54 @@ def _load_icon_baseline_from_grib(
     - ``"median"``: load the pre-computed median member file from the archive
     - ``"control"`` or ``"000"``: load the control member
     - any 3-digit string (e.g. ``"001"``…): load that specific member
+
+    ``requested_params`` is the caller's original param list (before
+    ``get_grib_load_params`` expansion). It is used only for the ensemble-mean
+    path to know which diagnostics to derive per member.
     """
     if member == "control":
         member = "000"
+    pressure_levels = any(parse_pressure_level_param(p) for p in params)
     if member == "mean":
         member_ids = _discover_icon_member_ids(root, reftime, steps)
         LOG.info(
             "Computing ensemble mean over %d members: %s", len(member_ids), member_ids
         )
-        acc = None
-        n_loaded = 0
-        for mid in member_ids:
-            try:
-                ds = _load_forecast_data_from_grib(
-                    files=_collect_icon_archive_files(
-                        root, reftime, steps, member_id=mid
-                    ),
-                    params=params,
-                )
-                if "number" in ds.dims:
-                    ds = ds.isel(number=0, drop=True)
-                for _p, _comps in DERIVED_PARAMS.items():
-                    if _p not in ds.data_vars and all(
-                        c in ds.data_vars for c in _comps
-                    ):
-                        ds = ds.assign({_p: compute_derived(ds, _p)})
-                acc = ds if acc is None else acc + ds
-                n_loaded += 1
-            except Exception as exc:
-                LOG.warning("Skipping member %s: %s", mid, exc)
-        if acc is None:
-            raise ValueError(
-                f"No ensemble members could be loaded for {reftime} from {root}"
-            )
-        LOG.info("Ensemble mean computed over %d members.", n_loaded)
-        result = acc / n_loaded
+        # Params the caller actually wants: needed to know which diagnostics
+        # to derive per member before averaging.
+        derive_params = requested_params if requested_params is not None else params
+
+        def _member_iter():
+            for mid in member_ids:
+                try:
+                    ds = _load_forecast_data_from_grib(
+                        files=_collect_icon_archive_files(
+                            root,
+                            reftime,
+                            steps,
+                            member_id=mid,
+                            pressure_levels=pressure_levels,
+                        ),
+                        params=params,
+                    )
+                    if "number" in ds.dims:
+                        ds = ds.isel(number=0, drop=True)
+                    yield _derive_member_params(ds, derive_params)
+                except Exception as exc:
+                    LOG.warning("Skipping member %s: %s", mid, exc)
+
+        result = _compute_ensemble_mean(
+            _member_iter(), derive_params, label=f"{reftime} from {root}"
+        )
     else:
         result = _load_forecast_data_from_grib(
-            files=_collect_icon_archive_files(root, reftime, steps, member_id=member),
+            files=_collect_icon_archive_files(
+                root,
+                reftime,
+                steps,
+                member_id=member,
+                pressure_levels=pressure_levels,
+            ),
             params=params,
         )
 
@@ -1509,9 +1860,10 @@ def _disaggregated_and_derived_params(
     # first, as an aggregated param can have a derived base (TOT_SNOW6 → TOT_SNOW).
     bases = dict.fromkeys(parse_aggregated_param(p)[0] for p in params)
     for p in bases:
-        if p not in DERIVED_PARAMS or p in ds.data_vars:
+        comps = derived_components(p)
+        if comps is None or p in ds.data_vars:
             continue
-        missing = [c for c in DERIVED_PARAMS[p] if c not in ds.data_vars]
+        missing = [c for c in comps if c not in ds.data_vars]
         if missing:
             LOG.warning("Cannot derive %s: %s not available; skipped.", p, missing)
             continue
@@ -1545,8 +1897,8 @@ def _disaggregated_and_derived_params(
         if base not in params and base in ds.data_vars:
             ds = ds.drop_vars(base)
     for p in bases:
-        if p in DERIVED_PARAMS:
-            for comp in DERIVED_PARAMS[p]:
+        if derived_components(p) is not None:
+            for comp in derived_components(p):
                 if comp not in params:
                     ds = ds.drop_vars(comp, errors="ignore")
 
@@ -1605,6 +1957,11 @@ def load_forecast_data(
     else:
         LOG.info("Loading baseline forecasts from ICON GRIB archive...")
         ds = _load_icon_baseline_from_grib(
-            root, reftime, load_steps, load_params, member=member
+            root,
+            reftime,
+            load_steps,
+            load_params,
+            member=member,
+            requested_params=params,
         )
     return _disaggregated_and_derived_params(ds, steps, params)

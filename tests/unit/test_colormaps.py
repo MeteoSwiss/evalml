@@ -83,3 +83,46 @@ def test_cmap_defaults_smoke(field, var):
         ax.imshow(data, cmap=cmap, vmin=vmin, vmax=vmax)
 
     plt.close(fig)
+
+
+@pytest.mark.parametrize(
+    "param, score, units, first, scale",
+    [
+        ("T_2M", "BIAS", "°C", -2.75, None),  # surface entries keep precedence
+        ("T_850", "BIAS", "K", -2.75, None),  # variable entry for any level
+        ("T_500", "RMSE", "K", 0, None),  # generic score map of the variable
+        ("V_700", "BIAS", "m/s", -2.75, None),
+        ("QV_850", "BIAS", "g/kg", -0.55, 1000),
+        ("QV_500", "BIAS", "g/kg", -0.22, 1000),  # level-specific entry first
+        ("FI_500", "MAE", "m", 0, 1 / 9.80665),
+        ("DD_850", "BIAS", "°", -27.5, None),
+    ],
+)
+def test_score_map_config(param, score, units, first, scale):
+    cfg = colormap_defaults.score_map_config(param, score)
+    assert cfg["units"] == units
+    assert cfg["levels"][0] == pytest.approx(first)
+    assert cfg.get("scale") == (pytest.approx(scale) if scale else None)
+    if score == "BIAS":  # diverging, centred on zero
+        np.testing.assert_allclose(cfg["levels"], -cfg["levels"][::-1], atol=1e-12)
+        assert cfg["cmap"].name.startswith("RdBu_r")
+
+
+def test_score_map_config_missing():
+    assert colormap_defaults.score_map_config("XX_850", "BIAS") is None
+    # the generic error-magnitude map (Reds) is never used for the bias
+    cmaps = colormap_defaults._CMAP_DEFAULTS
+    del_bias = {k: v for k, v in cmaps.items() if k != "T.BIAS.map"}
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(colormap_defaults, "_CMAP_DEFAULTS", del_bias)
+        assert colormap_defaults.score_map_config("T_850", "BIAS") is None
+        assert colormap_defaults.score_map_config("T_850", "MAE") is not None
+
+
+def test_symmetric_bias_map():
+    cfg = colormap_defaults.symmetric_bias_map(np.array([0.3, -1.7, 1.2, np.nan]))
+    np.testing.assert_allclose(cfg["levels"][[0, -1]], [-2, 2])
+    assert len(cfg["levels"]) == 12
+    assert cfg["cmap"].name.startswith("RdBu_r")
+    all_nan = colormap_defaults.symmetric_bias_map(np.full(3, np.nan))
+    np.testing.assert_allclose(all_nan["levels"][[0, -1]], [-1, 1])
