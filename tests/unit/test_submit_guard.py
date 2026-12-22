@@ -169,3 +169,12 @@ def test_same_args_used_for_dry_run_and_submit():
 def test_parse_dedupes_repeated_plan():
     jobs, stats = parse_dryrun(_plan(["202503031200"]) * 1)
     assert stats["inference_execute"] == 1 and sum(j["rule"] == "inference_execute" for j in jobs) == 1
+
+
+def test_plan_only_never_submits(tmp_path):
+    rc, fr = _main(["--plan-only", "--expect-inference", "1"], _plan(["202503031200"]))
+    assert rc == 0 and fr.submitted == []
+    assert not (tmp_path / "output/results/20261223_x_ab12/provenance/submit_check.txt").exists()
+    (log,) = (tmp_path / "output/provenance/submit_checks").glob("*_cfg.txt")
+    assert "plan only, NOT submitted" in log.read_text()
+    assert _main(["--plan-only", "--expect-inference", "2"], _plan(["202503031200"]))[0] == EXIT_REFUSED

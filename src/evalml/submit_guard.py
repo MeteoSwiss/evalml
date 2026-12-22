@@ -151,7 +151,7 @@ def check(jobs: list[dict], stats: dict[str, int], expect_n: int | None, expect_
         if len(found) != expect_n:
             ok = False
             lines.append(f"REFUSED: {len(found)} inference jobs planned, {expect_n} expected")
-    lines.append("MATCH: submitting" if ok else "NOT SUBMITTED")
+    lines.append("MATCH" if ok else "NOT SUBMITTED")
     return ok, lines
 
 
@@ -183,6 +183,8 @@ def main(argv: list[str] | None = None, run=subprocess.run, build=build_command)
     ap.add_argument("--target", default="experiment_all")
     ap.add_argument("--cores", type=int, default=4)
     ap.add_argument("--check-dir", type=Path, default=None, help="where to write submit_check.txt (default: from the plan)")
+    ap.add_argument("--plan-only", action="store_true",
+                    help="dry-run and check only, never submit (exit 0 on a match, 3 otherwise)")
     ap.add_argument("configfile", type=Path)
     try:
         a = ap.parse_args(argv)
@@ -214,6 +216,8 @@ def main(argv: list[str] | None = None, run=subprocess.run, build=build_command)
         print(f"REFUSED: {e}", file=sys.stderr)
         return EXIT_REFUSED
     ok, lines = check(jobs, stats, a.expect_inference, expect_ids)
+    if ok:
+        lines[-1] = "MATCH: plan only, NOT submitted (--plan-only)" if a.plan_only else "MATCH: submitting"
     head = [f"submit_guarded {datetime.now().isoformat(timespec='seconds')} user={os.environ.get('USER', '?')}",
             f"cwd: {Path.cwd()}", f"dry-run: {shlex.join(dry)}", f"command: {shlex.join(cmd)}",
             f"jobs planned: {len(jobs)} {dict(sorted(stats.items()))}"]
@@ -221,7 +225,7 @@ def main(argv: list[str] | None = None, run=subprocess.run, build=build_command)
     print(text, end="")
     dest = a.check_dir or ((results_dir(jobs) / "provenance") if results_dir(jobs) else None)
     paths = []
-    if dest is not None:
+    if dest is not None and not a.plan_only:  # a plan is not a submission: keep it out of the results
         dest.mkdir(parents=True, exist_ok=True)
         paths.append(dest / "submit_check.txt")
     log_dir = Path("output/provenance/submit_checks")
@@ -231,6 +235,8 @@ def main(argv: list[str] | None = None, run=subprocess.run, build=build_command)
         p.write_text(text)
     if not ok:
         return EXIT_REFUSED
+    if a.plan_only:
+        return 0
     env = dict(os.environ)
     env["EVALML_SUBMIT_CHECK"] = str(paths[-1].resolve())
     if env.get("SCRATCH") and not env.get("UV_CACHE_DIR"):
