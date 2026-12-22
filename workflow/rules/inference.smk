@@ -413,10 +413,16 @@ rule inference_execute:
             }}
             export -f _run_inference
 
-            srun \
+            # LOCAL PATCH (crps-foehn): submit with `sbatch --wait` instead of an interactive
+            # `srun` from the login node. On Balfrin a queued srun allocation is revoked
+            # after 10 s when it is granted later (SchedMain/SchedBackfill), apparently
+            # because slurmctld cannot call back to srun on the login node; sbatch jobs
+            # are not affected. The job script runs the same command as the srun did.
+            printf "%s\\n" "#!/bin/bash" "set -euo pipefail" "{params.srun_cmd}" > inference_job.sh
+            rc=0
+            sbatch --wait \
                 --job-name=anemoi-inference \
                 --uenv={params.env_path}:/user-environment \
-                --unbuffered \
                 {params.account_flag} \
                 --partition={resources.slurm_partition} \
                 --cpus-per-task={resources.cpus_per_task} \
@@ -424,7 +430,10 @@ rule inference_execute:
                 --time={resources.runtime} \
                 --gres={resources.gres} \
                 --ntasks={resources.ntasks} \
-                {params.srun_cmd}
+                --output=inference_job.out \
+                inference_job.sh || rc=$?
+            cat inference_job.out
+            exit $rc
         ) >{log} 2>&1
         touch {output.okfile}
         """
