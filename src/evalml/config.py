@@ -115,6 +115,23 @@ class RunConfig(BaseModel):
             "' [ic=<expected_ic>]' is appended to the label. Not part of the run hash."
         ),
     )
+    train_harmonise_sha256: str | None = Field(
+        None,
+        pattern=r"^[0-9a-f]{64}$",
+        description=(
+            "sha256 of ops/vci_harmonise.py used in training, for checkpoints trained with z harmonisation "
+            "when the checkpoint metadata does not record it. Compared with the hash logged at inference "
+            "(IC guard). Not part of the run hash."
+        ),
+    )
+    allow_harmonise_hash_mismatch: bool = Field(
+        False,
+        description="Accept a training/inference vci_harmonise sha256 mismatch (needs harmonise_hash_mismatch_reason).",
+    )
+    harmonise_hash_mismatch_reason: str | None = Field(
+        None,
+        description="Why a harmonise hash mismatch is acceptable; recorded in the run's ic_label.json.",
+    )
     steps: str = Field(
         ...,
         description=(

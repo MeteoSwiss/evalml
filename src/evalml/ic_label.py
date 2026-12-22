@@ -107,3 +107,62 @@ def check_expected(derived: str, expected: str | None) -> None:
     base = derived.split("(")[0]
     if base != expected:
         raise ValueError(f"IC mismatch: run entry expects ic={expected}, run used ic={derived}")
+
+
+SHA_KEY = re.compile(r"harmonise_sha256$")
+
+
+def find_train_harmonise_sha(metadata) -> str | None:
+    """sha256 of ops/vci_harmonise.py recorded by training in the checkpoint metadata (anemoi.json),
+    under any key ending in `harmonise_sha256` (e.g. MLflow param `vci/harmonise_sha256`, or a
+    `vci.harmonise_sha256` config entry). Raises if several different values are found."""
+    found = set()
+
+    def walk(o):
+        if isinstance(o, dict):
+            for k, v in o.items():
+                if isinstance(k, str) and SHA_KEY.search(k) and isinstance(v, str) and re.fullmatch(r"[0-9a-f]{64}", v):
+                    found.add(v)
+                walk(v)
+        elif isinstance(o, list):
+            for x in o:
+                walk(x)
+
+    walk(metadata)
+    if len(found) > 1:
+        raise ValueError(f"checkpoint metadata records several harmonise sha256 values: {sorted(found)}")
+    return found.pop() if found else None
+
+
+def check_harmonise_hash(derived: str, inference_sha: str | None, train_sha_embedded: str | None,
+                         train_sha_declared: str | None, allow_mismatch: bool = False,
+                         reason: str | None = None) -> dict:
+    """For kenda-zharm runs, compare the inference-side vci_harmonise sha256 (from the [vci-zharm] log
+    line) with the training-side one (checkpoint metadata, else the run entry's train_harmonise_sha256).
+    No training hash (e.g. stormy-plateau, trained on REA-L): only the inference hash is recorded.
+    A mismatch fails unless allow_harmonise_hash_mismatch is set with a reason, which is recorded."""
+    out = {"inference_harmonise_sha256": inference_sha, "train_harmonise_sha256": None,
+           "train_harmonise_sha256_source": None, "harmonise_hash_check": "n/a"}
+    if train_sha_embedded and train_sha_declared and train_sha_embedded != train_sha_declared:
+        raise ValueError(f"declared train_harmonise_sha256 {train_sha_declared} != checkpoint metadata {train_sha_embedded}")
+    train = train_sha_embedded or train_sha_declared
+    if train:
+        out["train_harmonise_sha256"] = train
+        out["train_harmonise_sha256_source"] = "checkpoint metadata" if train_sha_embedded else "run entry"
+    if derived.split("(")[0] != "kenda-zharm":
+        return out
+    if derived == "kenda-zharm" and not inference_sha:
+        raise ValueError("kenda-zharm run but no vci_harmonise sha256 in the inference log")
+    if train is None:
+        out["harmonise_hash_check"] = "no training hash (checkpoint not trained with harmonisation): inference hash recorded"
+        return out
+    if inference_sha == train:
+        out["harmonise_hash_check"] = "match"
+        return out
+    if allow_mismatch:
+        if not reason:
+            raise ValueError("allow_harmonise_hash_mismatch is set but no reason is given")
+        out["harmonise_hash_check"] = f"MISMATCH ALLOWED: {reason}"
+        return out
+    raise ValueError(f"vci_harmonise sha256 at inference {inference_sha} != training {train} "
+                     f"({out['train_harmonise_sha256_source']}); set allow_harmonise_hash_mismatch with a reason to accept")

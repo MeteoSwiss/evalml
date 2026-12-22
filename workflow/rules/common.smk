@@ -34,6 +34,9 @@ RUN_HASH_EXCLUDE = {
     "model_type",
     "expected_ic",
     "_label_config",
+    "train_harmonise_sha256",
+    "allow_harmonise_hash_mismatch",
+    "harmonise_hash_mismatch_reason",
 }
 # Fields excluded from baseline hashing (display metadata only).
 BASELINE_HASH_EXCLUDE = {"label"}

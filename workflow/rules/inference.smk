@@ -455,20 +455,49 @@ rule inference_ic_check:
     localrule: True
     params:
         expected_ic=lambda wc: str(RUN_CONFIGS[wc.run_id].get("expected_ic")),
+        train_sha=lambda wc: str(RUN_CONFIGS[wc.run_id].get("train_harmonise_sha256")),
+        allow_mismatch=lambda wc: bool(
+            RUN_CONFIGS[wc.run_id].get("allow_harmonise_hash_mismatch", False)
+        ),
+        mismatch_reason=lambda wc: str(
+            RUN_CONFIGS[wc.run_id].get("harmonise_hash_mismatch_reason")
+        ),
+        metadata=lambda wc: (
+            OUT_ROOT / f"data/runs/{RUN_CONFIGS[wc.run_id]['env_id']}/anemoi.json"
+        ).resolve(),
         init_dir=lambda wc: (OUT_ROOT / f"data/runs/{wc.run_id}/{wc.init_time}").resolve(),
         log_dir=lambda wc: (
             OUT_ROOT / f"logs/inference_execute/{wc.run_id}-{wc.init_time}"
         ).resolve(),
     run:
         import json
-        from evalml.ic_label import check_expected, derive_ic
+        from evalml.ic_label import (
+            check_expected,
+            check_harmonise_hash,
+            derive_ic,
+            find_train_harmonise_sha,
+        )
 
-        expected = None if params.expected_ic == "None" else params.expected_ic
+        none = lambda s: None if s == "None" else s
+        expected = none(params.expected_ic)
         with open(log[0], "w") as fh:
             result = derive_ic(params.init_dir, params.log_dir)
             result["expected_ic"] = expected
             fh.write(json.dumps(result, indent=1, default=str) + "\n")
             check_expected(result["ic"], expected)
             fh.write(f"OK: ic={result['ic']} satisfies expected_ic={expected}\n")
+            with open(params.metadata) as mf:
+                embedded = find_train_harmonise_sha(json.load(mf))
+            result.update(
+                check_harmonise_hash(
+                    result["ic"],
+                    result.get("vci_harmonise_sha256"),
+                    embedded,
+                    none(params.train_sha),
+                    params.allow_mismatch,
+                    none(params.mismatch_reason),
+                )
+            )
+            fh.write(f"OK: harmonise hash check: {result['harmonise_hash_check']}\n")
         with open(output[0], "w") as fh:
             json.dump(result, fh, indent=1, default=str)

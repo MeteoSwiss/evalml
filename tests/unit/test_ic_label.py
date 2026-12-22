@@ -63,3 +63,34 @@ def test_check_expected(derived, expected, ok):
     else:
         with pytest.raises(ValueError):
             check_expected(derived, expected)
+
+
+from evalml.ic_label import check_harmonise_hash, find_train_harmonise_sha  # noqa: E402
+
+A, B = "a" * 64, "b" * 64
+
+
+def test_find_train_sha():
+    assert find_train_harmonise_sha({"x": {"params": {"vci/harmonise_sha256": A}}}) == A
+    assert find_train_harmonise_sha({"config": {"vci": {"harmonise_sha256": A}}, "y": [{"z": 1}]}) == A
+    assert find_train_harmonise_sha({"config": {"vci": {"harmonise_z": True}}}) is None
+    with pytest.raises(ValueError):
+        find_train_harmonise_sha({"a": {"harmonise_sha256": A}, "b": {"vci/harmonise_sha256": B}})
+
+
+def test_hash_check():
+    assert check_harmonise_hash("kenda-zharm", A, None, None)["harmonise_hash_check"].startswith("no training hash")
+    assert check_harmonise_hash("kenda-zharm", A, A, None)["harmonise_hash_check"] == "match"
+    assert check_harmonise_hash("kenda-zharm", A, None, A)["train_harmonise_sha256_source"] == "run entry"
+    with pytest.raises(ValueError, match="!= training"):
+        check_harmonise_hash("kenda-zharm", A, B, None)
+    with pytest.raises(ValueError, match="no reason"):
+        check_harmonise_hash("kenda-zharm", A, B, None, allow_mismatch=True)
+    r = check_harmonise_hash("kenda-zharm", A, B, None, allow_mismatch=True, reason="timer lines only")
+    assert r["harmonise_hash_check"] == "MISMATCH ALLOWED: timer lines only"
+    with pytest.raises(ValueError, match="declared"):
+        check_harmonise_hash("kenda-zharm", A, A, B)
+    with pytest.raises(ValueError, match="no vci_harmonise sha256"):
+        check_harmonise_hash("kenda-zharm", None, None, None)
+    assert check_harmonise_hash("kenda-raw", None, None, None)["harmonise_hash_check"] == "n/a"
+    assert check_harmonise_hash("kenda-zharm(overlay)", None, None, None)["harmonise_hash_check"].startswith("no training")

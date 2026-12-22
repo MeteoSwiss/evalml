@@ -531,6 +531,39 @@
           "description": "Initial-condition convention this run must use. The workflow derives the IC label from the resolved inference config and the inference logs (evalml.ic_label) and fails before verification if it does not match. Required for runs with KENDA-CH1 ICs. When set, ' [ic=<expected_ic>]' is appended to the label. Not part of the run hash.",
           "title": "Expected Ic"
         },
+        "train_harmonise_sha256": {
+          "anyOf": [
+            {
+              "pattern": "^[0-9a-f]{64}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "sha256 of ops/vci_harmonise.py used in training, for checkpoints trained with z harmonisation when the checkpoint metadata does not record it. Compared with the hash logged at inference (IC guard). Not part of the run hash.",
+          "title": "Train Harmonise Sha256"
+        },
+        "allow_harmonise_hash_mismatch": {
+          "default": false,
+          "description": "Accept a training/inference vci_harmonise sha256 mismatch (needs harmonise_hash_mismatch_reason).",
+          "title": "Allow Harmonise Hash Mismatch",
+          "type": "boolean"
+        },
+        "harmonise_hash_mismatch_reason": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Why a harmonise hash mismatch is acceptable; recorded in the run's ic_label.json.",
+          "title": "Harmonise Hash Mismatch Reason"
+        },
         "steps": {
           "description": "Forecast lead times in hours, formatted as 'start/end/step'. The range includes the start lead time and continues with the given step until reaching or exceeding the end lead time. Example: '0/120/6' for lead times every 6 hours up to 120 h, or '0/33/6' up to 30 h.",
           "title": "Steps",
@@ -1203,6 +1236,39 @@
           "default": null,
           "description": "Initial-condition convention this run must use. The workflow derives the IC label from the resolved inference config and the inference logs (evalml.ic_label) and fails before verification if it does not match. Required for runs with KENDA-CH1 ICs. When set, ' [ic=<expected_ic>]' is appended to the label. Not part of the run hash.",
           "title": "Expected Ic"
+        },
+        "train_harmonise_sha256": {
+          "anyOf": [
+            {
+              "pattern": "^[0-9a-f]{64}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "sha256 of ops/vci_harmonise.py used in training, for checkpoints trained with z harmonisation when the checkpoint metadata does not record it. Compared with the hash logged at inference (IC guard). Not part of the run hash.",
+          "title": "Train Harmonise Sha256"
+        },
+        "allow_harmonise_hash_mismatch": {
+          "default": false,
+          "description": "Accept a training/inference vci_harmonise sha256 mismatch (needs harmonise_hash_mismatch_reason).",
+          "title": "Allow Harmonise Hash Mismatch",
+          "type": "boolean"
+        },
+        "harmonise_hash_mismatch_reason": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Why a harmonise hash mismatch is acceptable; recorded in the run's ic_label.json.",
+          "title": "Harmonise Hash Mismatch Reason"
         },
         "steps": {
           "description": "Forecast lead times in hours, formatted as 'start/end/step'. The range includes the start lead time and continues with the given step until reaching or exceeding the end lead time. Example: '0/120/6' for lead times every 6 hours up to 120 h, or '0/33/6' up to 30 h.",

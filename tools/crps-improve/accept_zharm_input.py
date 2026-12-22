@@ -39,7 +39,7 @@ for init in INITS:
     date = init.replace("T", " ") + ":00"
     st = {}
     for key, icfg in (("raw", {"test": {"use_original_paths": True}}),
-                      ("zharm", {"test-zharm": {"use_original_paths": True, "vci_harmonise_path": OPS}})):
+                      ("zharm", {"test-zharm": {"use_original_paths": True, "vci_harmonise_path": OPS, "expect_sha256": "1b40bfe70e67aecc73fd662ab66260510f063e4861dcb3a79055cab53a589908"}})):
         r = runner_for(icfg, date)
         ds = list(r.prognostics_inputs)[0]
         inp = r.prognostics_inputs[ds]
