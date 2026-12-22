@@ -140,3 +140,37 @@ def test_find_trained_with_harmonise():
     assert find_trained_with_harmonise({"config": {"dataloader": {}}}) is None
     with pytest.raises(ValueError):
         find_trained_with_harmonise({"a": {"harmonise_z": True}, "b": {"VCI_HARMONISE_Z": "0"}})
+
+
+def _meta(z, sha):
+    # structure from the training side (msg 405): config.dataloader.vci.{harmonise_z, harmonise_sha256}
+    return {"config": {"dataloader": {"vci": {"harmonise_z": z, "harmonise_sha256": sha}}}}
+
+
+@pytest.mark.parametrize("absent", ["unset", "", None, "UNSET", "1b40bfe7", "z" * 64, 123])
+def test_unset_or_invalid_training_hash_counts_as_absent(absent):
+    m = _meta(True, absent)
+    assert find_trained_with_harmonise(m) is True
+    assert find_train_harmonise_sha(m) is None
+    with pytest.raises(ValueError, match="no training hash"):
+        check_harmonise_hash("kenda-zharm", A, find_train_harmonise_sha(m), None,
+                             trained_embedded=find_trained_with_harmonise(m))
+    # the run entry can still supply it
+    r = check_harmonise_hash("kenda-zharm", A, find_train_harmonise_sha(m), A,
+                             trained_embedded=find_trained_with_harmonise(m))
+    assert r["harmonise_hash_check"] == "match" and r["train_harmonise_sha256_source"] == "run entry"
+
+
+def test_training_side_metadata_structure():
+    m = _meta(True, A)
+    r = check_harmonise_hash("kenda-zharm", A, find_train_harmonise_sha(m), None,
+                             trained_embedded=find_trained_with_harmonise(m))
+    assert r["harmonise_hash_check"] == "match"
+    assert r["trained_with_harmonise_source"] == "checkpoint config"
+    with pytest.raises(ValueError, match="!= training"):
+        check_harmonise_hash("kenda-zharm", B, find_train_harmonise_sha(m), None,
+                             trained_embedded=find_trained_with_harmonise(m))
+    m = _meta(False, "unset")  # sp-kenda-B style
+    r = check_harmonise_hash("kenda-zharm", A, find_train_harmonise_sha(m), None,
+                             trained_embedded=find_trained_with_harmonise(m))
+    assert r["harmonise_hash_check"].startswith("checkpoint trained without harmonisation")

@@ -1,0 +1,5 @@
+unmodified: None None
+harmonised, hash matches: PASS -> match
+harmonised, hash differs: FAIL -> vci_harmonise sha256 at inference ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff != training 1b40bfe70e67aecc73fd662ab66260510f063e4861dcb3a79055cab53a589908 (checkpoint metadata); set allow_harmonise_hash_mismatch with a reason to accept
+harmonised, hash unset: FAIL -> checkpoint trained with harmonisation but no training hash: not in the checkpoint metadata and no train_harmonise_sha256 in the run entry
+not harmonised: PASS -> checkpoint trained without harmonisation: inference hash recorded
