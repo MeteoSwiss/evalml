@@ -126,6 +126,30 @@ rule inference_venv_check:
             json.dump(rep, fh, indent=1)
 
 
+# Identity of the environment a run's outputs came from (evalml.env_identity): the first-seen
+# venv_check.json for inference_venv envs, the requirements.txt the squashfs was built from otherwise.
+# Aggregates and dashboard rows carry it, keyed by (env_id, run_hash).
+rule inference_env_record:
+    input:
+        "src/evalml/env_identity.py",
+        record=lambda wc: ancient(
+            OUT_ROOT
+            / f"data/runs/{wc.env_id}/{'venv_check.json' if ENV_CONFIGS[wc.env_id].get('inference_venv') else 'requirements.txt'}"
+        ),
+    output:
+        OUT_ROOT / "data/runs/{env_id}/env_record.json",
+    localrule: True
+    params:
+        venv=lambda wc: ENV_CONFIGS[wc.env_id].get("inference_venv"),
+    run:
+        import json
+        from evalml.env_identity import env_record
+
+        rec = env_record(Path(input.record).parent, wildcards.env_id, params.venv)
+        with open(output[0], "w") as fh:
+            json.dump(rec, fh, indent=1)
+
+
 def _inference_env_input(wc):
     env_id = RUN_CONFIGS[wc.run_id]["env_id"]
     if RUN_CONFIGS[wc.run_id].get("inference_venv"):

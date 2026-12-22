@@ -89,6 +89,20 @@ def main(args):
     df["init_hour"] = df["init_hour"].astype(str).str.zfill(2) + ":00 UTC"
     df["init_hour"] = df["init_hour"].where(df["init_hour"] != "-999:00 UTC", "all")
 
+    # rows keep their identity: (env_id, run_hash) and the env sha travel with every row; the display
+    # label must not fold two sources together (board 1111)
+    from evalml.env_identity import check_labels_injective
+
+    check_labels_injective(sorted(df["source"].unique()), args.label_map)
+    env_cols = ["env_id", "run_hash", "env_kind", "inference_venv", "env_sha256"]
+    src_env = {}
+    for c in env_cols:
+        if c in ds.coords and "source" in ds[c].dims:
+            for s_, v_ in zip(ds["source"].values, ds[c].values):
+                src_env.setdefault(str(s_), {})[c] = str(v_)
+    for c in env_cols:
+        df[c] = df["source"].map(lambda s: src_env.get(str(s), {}).get(c, "unrecorded"))
+    df["source_id"] = df["source"]
     if args.label_map:
         df["source"] = df["source"].map(lambda s: args.label_map.get(s, s))
 
@@ -137,6 +151,12 @@ def main(args):
         "season",
         "init_hour",
         "station_group",
+        "source_id",
+        "env_id",
+        "run_hash",
+        "env_kind",
+        "inference_venv",
+        "env_sha256",
     ]
     df_export = df[export_cols].copy()
     df_export["value"] = df_export["value"].apply(

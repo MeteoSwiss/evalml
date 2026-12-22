@@ -238,6 +238,9 @@ rule verification_metrics_aggregation:
             init_time=_restrict_reftimes_to_hours(REFTIMES),
             allow_missing=True,
         ),
+        env_record=lambda wc: ancient(
+            OUT_ROOT / f"data/runs/{RUN_CONFIGS[wc.run_id]['env_id']}/env_record.json"
+        ),
     output:
         OUT_ROOT / f"data/runs/{{run_id}}/verif_aggregated_{VERIF_HASH}.nc",
     log:
@@ -249,10 +252,11 @@ rule verification_metrics_aggregation:
         runtime="2h",
     params:
         snapshot_dir=config_snapshot_dir,
+        env_args=lambda wc, input: f"--env_record {input.env_record} --run_id {wc.run_id}",
     shell:
         """
         uv run python -m evalml.config_snapshot check "${{EVALML_CONFIG_SNAPSHOT_DIR:-{params.snapshot_dir}}}" >{log} 2>&1
-        uv run {input.script} {input.verif_nc} --output {output} >>{log} 2>&1
+        uv run {input.script} {input.verif_nc} --output {output} {params.env_args} >>{log} 2>&1
         """
 
 
@@ -264,6 +268,10 @@ use rule verification_metrics_aggregation as verification_metrics_aggregation_ba
             init_time=_restrict_reftimes_to_hours(REFTIMES),
             allow_missing=True,
         ),
+        env_record=[],
+    params:
+        snapshot_dir=config_snapshot_dir,
+        env_args="",
     output:
         OUT_ROOT / f"data/baselines/{{baseline_id}}/verif_aggregated_{VERIF_HASH}.nc",
     log:

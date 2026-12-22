@@ -232,6 +232,13 @@ def main(args: Namespace) -> None:
     LOG.info("Concatenated Dataset: \n %s", ds)
 
     results = aggregate_results(ds)
+    if args.env_record:
+        # runs are keyed by (env_id, run_hash): carry the environment identity on every source row
+        import json
+
+        from evalml.env_identity import attach_env_coords
+
+        results = attach_env_coords(results, args.run_id, json.loads(args.env_record.read_text()))
 
     # Save results to NetCDF
     args.output.parent.mkdir(parents=True, exist_ok=True)
@@ -251,6 +258,8 @@ if __name__ == "__main__":
         default="verif_results.csv",
         help="Path to save the aggregated results.",
     )
+    parser.add_argument("--env_record", type=Path, default=None, help="data/runs/{env_id}/env_record.json")
+    parser.add_argument("--run_id", default=None, help="<env_id>/<run_hash> of the run aggregated")
     args = parser.parse_args()
     main(args)
     # example usage:

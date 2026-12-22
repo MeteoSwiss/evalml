@@ -658,11 +658,24 @@ for _run_id, _rc in RUN_CONFIGS.items():
 from evalml.plugin_guard import probe_venv as _probe_venv, validate as _validate_venv
 
 INFERENCE_VENV_PLUGIN = {}
+_VENV_PROBES = {}
 for _venv in sorted({_rc["inference_venv"] for _rc in RUN_CONFIGS.values() if _rc.get("inference_venv")}):
+    _VENV_PROBES[_venv] = _probe_venv(_venv)
     INFERENCE_VENV_PLUGIN[_venv] = _validate_venv(
-        _probe_venv(_venv),
+        _VENV_PROBES[_venv],
         config.get("canonical_plugin_dir") or "/scratch/mch/cosuna/varda-crps-improve/ws/packages/local",
     )
+
+# Env drift (board 1111): an env id's venv_check.json is its first-seen record (written once, ancient()
+# downstream). If the venv now differs (dists, editable anemoi-* git state, plugin or vci_harmonise
+# file), the env id would silently mix two environments: refuse.
+from evalml.env_identity import check_drift as _check_drift
+
+for _env_id, _rc in sorted({_rc["env_id"]: _rc for _rc in RUN_CONFIGS.values()}.items()):
+    _venv = _rc.get("inference_venv")
+    _first = OUT_ROOT / f"data/runs/{_env_id}/venv_check.json"
+    if _venv and _first.is_file():
+        _check_drift(json.loads(_first.read_text()), _VENV_PROBES[_venv], _env_id, _first)
 
 
 # improve_varda-crps dataset pins (evalml.dataset_pins, config/dataset_pins.yaml): every zarr an

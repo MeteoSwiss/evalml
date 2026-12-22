@@ -46,6 +46,27 @@ eps = [{"value": e.value, "dist": e.dist.name if e.dist else None,
 for e in eps:
     e["file_sha256"] = sha(e["file"])
 dists = sorted({"%s==%s" % (d.metadata["Name"], d.version) for d in md.distributions()})
+# editable sources (anemoi-* checkouts): their code is not captured by the dist list, so record the git
+# state of each (HEAD + sha256 of `git diff HEAD` + untracked files). workspace-local is excluded: of it,
+# only the plugin and vci_harmonise matter for inference and both are hashed file by file.
+import subprocess
+editable = {}
+for d in md.distributions():
+    name = d.metadata["Name"]
+    if name == "workspace-local":
+        continue
+    try:
+        du = json.loads(d.read_text("direct_url.json") or "null")
+    except Exception:
+        du = None
+    if not du or not (du.get("dir_info") or {}).get("editable"):
+        continue
+    path = du["url"].replace("file://", "", 1)
+    git = lambda *a: subprocess.run(["git", "-C", path] + list(a), capture_output=True, text=True).stdout
+    head = git("rev-parse", "HEAD").strip() or None
+    diff = git("diff", "HEAD", "--", ".") + git("ls-files", "--others", "--exclude-standard", "--", ".")
+    editable[name] = {"path": path, "git_head": head, "dirty": bool(diff.strip()),
+                      "diff_sha256": hashlib.sha256(diff.encode()).hexdigest()}
 vh = origin("vci_harmonise")
 ver = lambda n: next((d.version for d in md.distributions() if d.metadata["Name"] == n), None)
 print(json.dumps({
@@ -56,6 +77,7 @@ print(json.dumps({
     "vci_harmonise_file": vh, "vci_harmonise_sha256": sha(vh),
     "versions": {n: ver(n) for n in ("anemoi-inference", "anemoi-models", "anemoi-datasets", "torch",
                                      "eccodes", "earthkit-data", "workspace-local")},
+    "editable": editable,
     "n_distributions": len(dists),
     "distributions_sha256": hashlib.sha256("\n".join(dists).encode()).hexdigest(),
 }))
@@ -84,6 +106,9 @@ def probe_venv(venv: str | Path, timeout: int = 300) -> dict:
     rep = json.loads(r.stdout.strip().splitlines()[-1])
     rep["venv"] = str(venv)
     rep["venv_realpath"] = os.path.realpath(venv)
+    from evalml.env_identity import env_sha256_of_probe
+
+    rep["env_sha256"] = env_sha256_of_probe(rep)
     return rep
 
 

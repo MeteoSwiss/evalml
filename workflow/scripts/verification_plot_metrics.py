@@ -117,6 +117,9 @@ def main(args: Namespace) -> None:
     dfs = _select_best_sources(dfs)
     # 3) Concatenate by source; outer join to keep the union of lead_times
     ds = _concat_sources(dfs)
+    from evalml.env_identity import check_labels_injective  # labels never fold two env_id/run_hash sources
+
+    check_labels_injective([str(x) for x in ds["source"].values], args.label_map)
     ds, crps_filled = add_deterministic_crps(ds)
 
     # extract only  non-spatial variables to pd.DataFrame
