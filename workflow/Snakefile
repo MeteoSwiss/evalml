@@ -3,6 +3,7 @@
 # https://snakemake.readthedocs.io/en/stable/snakefiles/best_practices.html,
 
 import os
+import json
 import time
 
 from evalml.config import ConfigModel
@@ -98,6 +99,9 @@ onstart:
         Path.cwd(),
     )
     os.environ[ENV_VAR] = str(_snap_dir)
+    # dataset pins checked at load (common.smk); record the live fingerprints with the snapshot
+    with open(_snap_dir / "datasets.json", "w") as _f:
+        json.dump(DATASET_PINS_REPORT, _f, indent=1, default=str)
     when_iso = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     print()
     _hr()

@@ -629,6 +629,20 @@ for _run_id, _rc in RUN_CONFIGS.items():
                         evalml_parallel=evalml_parallel_launch(_run_id))
     except ValueError as _e:
         raise ValueError(f"run {_run_id} ({_rc['config']}): {_e}") from None
+
+# improve_varda-crps dataset pins (evalml.dataset_pins, config/dataset_pins.yaml): every zarr an
+# `expected_ic` run reads (its metadata patch's cutout) and the truth zarr must be referenced by its
+# realpath, match its pin (uuid, .zattrs sha256, first/last date, frequency, variables) and cover every
+# needed timestamp. Fails before any job; the report goes to provenance/datasets.json (onstart).
+from evalml.dataset_pins import check_experiment as _check_dataset_pins, load_pins as _load_pins
+
+DATASET_PINS_REPORT = _check_dataset_pins(
+    RUN_CONFIGS,
+    REFTIMES,
+    config.get("truth", {}).get("root"),
+    Path("resources/inference"),
+    _load_pins(),
+)
 _scorecard = EXPERIMENT_CONFIG.get("scorecards") or {}
 SCORECARD_CONFIGS = (
     _scorecard.get("sections", {}) if _scorecard.get("enabled", True) else {}

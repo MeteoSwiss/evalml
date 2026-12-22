@@ -1,0 +1,104 @@
+# improve_varda-crps dataset pins (evalml.dataset_pins). Generated 2026-12-22 from the live zarrs; any change
+# to uuid, .zattrs, first/last date, frequency or variables fails the workflow before any job. Keys are names;
+# configs must reference `realpath` exactly (no symlinks/aliases).
+datasets:
+  kenda-ich1-ifsnames-v1.0:
+    note: KENDA-CH1 analysis, IFS names; IC source for kenda-raw/zharm runs
+    realpath: /store_new/mch/msopr/ml/datasets/mch-ich1-1km-2024-2025-1h-pl13-ifsnames-v1.0.zarr
+    uuid: 8ef68675-8279-4aee-8181-eb4cb0336a75
+    zattrs_sha256: 08dfaad2fbb0fb8b368f4b8a22df8228c51441fbd315ee8f4066f892496e64e3
+    first_date: '2024-01-01T00:00:00'
+    last_date: '2025-12-31T23:00:00'
+    n_dates: 17544
+    frequency: 1h
+    n_variables: 114
+    variables_sha256: a169c1cd3df8c8522f296de49b076687e7e19e905d80ec45506397dd96be4c56
+    missing_dates:
+    - '2024-04-24T06:00:00'
+    - '2024-04-24T07:00:00'
+    - '2024-04-24T08:00:00'
+    - '2024-04-24T09:00:00'
+    - '2024-04-24T10:00:00'
+    - '2024-04-24T11:00:00'
+    - '2024-04-24T12:00:00'
+  kenda-ich1-v1.0:
+    note: KENDA-CH1 analysis, ICON names; truth
+    realpath: /store_new/mch/msopr/ml/datasets/mch-ich1-1km-2024-2025-1h-pl13-v1.0.zarr
+    uuid: 8ef68675-8279-4aee-8181-eb4cb0336a75
+    zattrs_sha256: 60056dae5fe11c5ceeac632da2f3d34e906b36bd0f343df29bd1e3027d30cc19
+    first_date: '2024-01-01T00:00:00'
+    last_date: '2025-12-31T23:00:00'
+    n_dates: 17544
+    frequency: 1h
+    n_variables: 114
+    variables_sha256: b65b7719d2aa255858f8c3e5854d5f6cbff8865798677ef1ade11e38ea9b22b9
+    missing_dates:
+    - '2024-04-24T06:00:00'
+    - '2024-04-24T07:00:00'
+    - '2024-04-24T08:00:00'
+    - '2024-04-24T09:00:00'
+    - '2024-04-24T10:00:00'
+    - '2024-04-24T11:00:00'
+    - '2024-04-24T12:00:00'
+  kenda-ich1-ifsnames-v2.0:
+    note: KENDA-CH1 to 2026-07-24 (identical to v1.0 on the overlap); JFM 2026 ICs
+    realpath: /store_new/mch/msopr/ml/datasets/mch-ich1-1km-2024-2026-1h-pl13-ifsnames-v2.0.zarr
+    uuid: 4173b9d1-6358-4bb2-ae1b-5634b94a154a
+    zattrs_sha256: cf095454e4e9c02c0e4ee4eb1d37913a10f8e840e0edfa93abb5dc2a93ae9e49
+    first_date: '2024-01-01T00:00:00'
+    last_date: '2026-07-24T23:00:00'
+    n_dates: 22457
+    frequency: 1h
+    n_variables: 119
+    variables_sha256: 1770af7727540aa533bd7260b19fa1e9e1bc167215bfce3c23094bbadd5b56e7
+    missing_dates:
+    - '2024-04-24T06:00:00'
+    - '2024-04-24T07:00:00'
+    - '2024-04-24T08:00:00'
+    - '2024-04-24T09:00:00'
+    - '2024-04-24T10:00:00'
+    - '2024-04-24T11:00:00'
+    - '2024-04-24T12:00:00'
+  ifs-od-combined-land:
+    note: IFS-OD n320 global; aliases .../aifs-od-an-oper-0001-mars-n320-2016-2025-6h-v1-for-single-v2.zarr and /store_new/.../...-combined-land.zarr
+    realpath: /capstor/store/cscs/director2/d_weather/ai-ml-2/datasets/aifs-od-an-oper-0001-mars-n320-2016-2026-6h-v1-combined-land.zarr
+    uuid: f258284d-3988-4476-9bb6-6e0b6718ad36
+    zattrs_sha256: 3fe08df28111baaf8feb7c26b8c878f92e717e4ca6d16804423d8f91498a8614
+    first_date: '2016-01-01T00:00:00'
+    last_date: '2026-05-05T18:00:00'
+    n_dates: 15112
+    frequency: 6h
+    n_variables: 155
+    variables_sha256: a4792cb1b1d4b049a3aa4e086f2880133a47881e8219b3a0ea0fe055c9e1838d
+    missing_dates: []
+  realch1-ifsnames-v1.0:
+    note: REA-L-CH1 v1.0 (stormy-plateau training data); reach1 ICs
+    realpath: /store_new/mch/msopr/ml/datasets/mch-realch1-fdb-1km-2005-2025-1h-pl13-ifsnames-v1.0.zarr
+    uuid: 82d9737b-dce0-4b26-ab88-dc20d4ba5031
+    zattrs_sha256: 9ee877681e1a1c8e72330134b5d364ebbdc8ded37832674d174bd034fe2533a5
+    first_date: '2005-01-01T12:00:00'
+    last_date: '2025-03-31T23:00:00'
+    n_dates: 177468
+    frequency: 1h
+    n_variables: 115
+    variables_sha256: 3d521d4f7d56d1bf4575a2db9a2578f577222a52aa8db9690beabb3d7cc4c518
+    missing_dates: []
+  kenda-zharm-task5-overlay:
+    note: task-5 z-harmonised KENDA overlay (10 inits); kenda-zharm(overlay) runs
+    realpath: /scratch/mch/cosuna/varda-crps-improve/eval/data/kenda-ich1-zharm-task5.zarr
+    uuid: 8ef68675-8279-4aee-8181-eb4cb0336a75
+    zattrs_sha256: 08dfaad2fbb0fb8b368f4b8a22df8228c51441fbd315ee8f4066f892496e64e3
+    first_date: '2024-01-01T00:00:00'
+    last_date: '2025-12-31T23:00:00'
+    n_dates: 17544
+    frequency: 1h
+    n_variables: 114
+    variables_sha256: a169c1cd3df8c8522f296de49b076687e7e19e905d80ec45506397dd96be4c56
+    missing_dates:
+    - '2024-04-24T06:00:00'
+    - '2024-04-24T07:00:00'
+    - '2024-04-24T08:00:00'
+    - '2024-04-24T09:00:00'
+    - '2024-04-24T10:00:00'
+    - '2024-04-24T11:00:00'
+    - '2024-04-24T12:00:00'
