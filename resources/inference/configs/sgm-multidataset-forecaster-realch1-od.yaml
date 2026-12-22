@@ -1,0 +1,81 @@
+# Stage-3 ens-sgm checkpoints (REA-L-CH1 cut into ERA5 n320): read the checkpoint test split
+# directly (use_original_paths), no metadata patch. Derived from sgm-multidataset-forecaster-global-ich1-oper.yaml.
+# Only the LAM GRIB output is kept: the global n320 field is not needed for this case study.
+lead_time: 120h
+write_initial_state: true
+allow_nans: true
+env:
+  ANEMOI_INFERENCE_NUM_CHUNKS: 8
+input:
+  test:
+    use_original_paths: true
+post_processors:
+- accumulate_from_start_of_forecast:
+    accumulations:
+    - tp
+- forward_transform_filter:
+    rescale:
+      scale: 1000
+      offset: 0
+      param: tp
+- forward_transform_filter:
+    rescale:
+      scale: 1000
+      offset: 0
+      param: TOT_PREC
+output:
+  tee:
+  - grib:
+      path: grib/{date}{time:04}_{step:03}.grib
+      encoding:
+        typeOfGeneratingProcess: 2
+        centre: lssw
+      templates:
+        samples: resources/templates_index_icon.yaml
+      post_processors:
+      - extract_mask:
+          mask: lam_0/cutout_mask
+          as_slice: true
+      - forward_transform_filter:
+          rescale:
+            scale: 100
+            offset: 0
+            param: tcc
+      - forward_transform_filter:
+          rescale:
+            scale: 100
+            offset: 0
+            param: CLCT
+      - forward_transform_filter:
+          rescale:
+            scale: 100
+            offset: 0
+            param: lcc
+      - forward_transform_filter:
+          rescale:
+            scale: 100
+            offset: 0
+            param: CLCL
+      - forward_transform_filter:
+          rescale:
+            scale: 100
+            offset: 0
+            param: mcc
+      - forward_transform_filter:
+          rescale:
+            scale: 100
+            offset: 0
+            param: CLCM
+      - forward_transform_filter:
+          rescale:
+            scale: 100
+            offset: 0
+            param: hcc
+      - forward_transform_filter:
+          rescale:
+            scale: 100
+            offset: 0
+            param: CLCH
+
+# IFS names -> ICON GRIB params for the templates; checkpoint test datasets by full path.
+patch_metadata: resources/sgm-multidataset-realch1-od-patch.yaml
