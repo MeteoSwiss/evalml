@@ -95,6 +95,51 @@ def derive_ic(init_dir: Path, log_dir: Path) -> dict:
             "evidence": evidence}
 
 
+def _uses_zharm(cfg: dict, expected_ic: str | None) -> bool:
+    inp = cfg.get("input")
+    key = next(iter(inp)) if isinstance(inp, dict) and len(inp) == 1 else inp
+    return key == "test-zharm" or expected_ic == "kenda-zharm"
+
+
+def _runner_name(runner) -> str | None:
+    if runner is None:
+        return None
+    if isinstance(runner, str):
+        return runner
+    if isinstance(runner, dict) and len(runner) == 1:
+        return str(next(iter(runner)))
+    return repr(runner)
+
+
+def check_no_spawn(cfg: dict, *, expected_ic: str | None = None, evalml_parallel: bool = False) -> str:
+    """Fail-closed process-model rule for z-harmonised runs (dev-eval msg 996).
+
+    A run whose inference config uses the `test-zharm` input, or whose run entry declares
+    `expected_ic: kenda-zharm`, must run the input in the main inference process: the default
+    runner, no `cluster`, and no evalml multi-GPU launch (which adds `runner.parallel.cluster=slurm`,
+    workflow/rules/inference.smk). anemoi-inference's `runner: parallel` can hand the whole runner,
+    input included, to a ComputeSpawner (clusters/manual.py: `mp.set_start_method("spawn")`), and
+    the harmonisation is only validated in the main process (fork-only). Any other runner is
+    rejected, not just `parallel`, so an unknown spawning runner cannot slip through.
+
+    Returns a one-line OK message; raises ValueError otherwise. Runs that do not use z
+    harmonisation are not restricted."""
+    if not _uses_zharm(cfg, expected_ic):
+        return "OK: no z harmonisation; runner not restricted"
+    problems = []
+    name = _runner_name(cfg.get("runner"))
+    if name not in (None, "default"):
+        problems.append(f"runner={name!r} (only the default runner is allowed)")
+    if cfg.get("cluster") is not None:
+        problems.append(f"cluster={cfg.get('cluster')!r}")
+    if evalml_parallel:
+        problems.append("evalml multi-GPU launch (adds runner.parallel.cluster=slurm)")
+    if problems:
+        raise ValueError("test-zharm / expected_ic kenda-zharm must run in the main inference process "
+                         "(spawn unsupported, anemoi/inference/clusters/manual.py); found: " + "; ".join(problems))
+    return f"OK: z-harmonised run uses runner={name or 'default'} in the main process"
+
+
 def check_expected(derived: str, expected: str | None) -> None:
     """Raise if the derived label does not satisfy the declared expectation.
     A KENDA-IC run (any `kenda-*` label) must declare `expected_ic`."""

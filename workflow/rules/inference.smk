@@ -464,6 +464,7 @@ rule inference_ic_check:
         mismatch_reason=lambda wc: str(
             RUN_CONFIGS[wc.run_id].get("harmonise_hash_mismatch_reason")
         ),
+        evalml_parallel=lambda wc: evalml_parallel_launch(wc.run_id),
         metadata=lambda wc: (
             OUT_ROOT / f"data/runs/{RUN_CONFIGS[wc.run_id]['env_id']}/anemoi.json"
         ).resolve(),
@@ -476,6 +477,7 @@ rule inference_ic_check:
         from evalml.ic_label import (
             check_expected,
             check_harmonise_hash,
+            check_no_spawn,
             derive_ic,
             find_train_harmonise_sha,
             find_trained_with_harmonise,
@@ -489,6 +491,16 @@ rule inference_ic_check:
             fh.write(json.dumps(result, indent=1, default=str) + "\n")
             check_expected(result["ic"], expected)
             fh.write(f"OK: ic={result['ic']} satisfies expected_ic={expected}\n")
+            import yaml
+
+            for cfg_path in sorted(params.init_dir.glob("config*.yaml")):
+                msg = check_no_spawn(
+                    yaml.safe_load(cfg_path.read_text()) or {},
+                    expected_ic=expected,
+                    evalml_parallel=params.evalml_parallel,
+                )
+                fh.write(f"{msg} [{cfg_path.name}]\n")
+            result["process_model"] = "main" if result["ic"] == "kenda-zharm" else "unrestricted"
             with open(params.metadata) as mf:
                 ckpt_meta = json.load(mf)
             embedded = find_train_harmonise_sha(ckpt_meta)

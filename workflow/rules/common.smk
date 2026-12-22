@@ -601,6 +601,34 @@ if not HOLDOUT_STATIONS:
                 "is not set."
             )
 warn_ensembles_without_output_variables(RUN_CONFIGS)
+
+
+def evalml_parallel_launch(run_id: str) -> bool:
+    """Whether inference_execute adds `runner.parallel.cluster=slurm` for this run: a deterministic
+    (non-ensemble) run with more than one GPU (workflow/rules/inference.smk, cluster_gpus)."""
+    rc = RUN_CONFIGS[run_id]
+    if rc.get("ensemble"):
+        return False
+    res = rc.get("inference_resources")
+    gpus = (res.get("gpu") if isinstance(res, dict) else getattr(res, "gpu", None)) if res is not None else None
+    return int(gpus or 1) > 1
+
+
+# improve_varda-crps: fail before any job when a z-harmonised forecaster run would not run its input
+# in the main inference process (evalml.ic_label.check_no_spawn; also re-checked per init in
+# inference_ic_check on the resolved configs).
+from evalml.ic_label import check_no_spawn as _check_no_spawn
+
+for _run_id, _rc in RUN_CONFIGS.items():
+    if _rc.get("model_type") != "forecaster":
+        continue
+    with open(_rc["config"], "r") as _f:
+        _icfg = yaml.safe_load(_f) or {}
+    try:
+        _check_no_spawn(_icfg, expected_ic=_rc.get("expected_ic"),
+                        evalml_parallel=evalml_parallel_launch(_run_id))
+    except ValueError as _e:
+        raise ValueError(f"run {_run_id} ({_rc['config']}): {_e}") from None
 _scorecard = EXPERIMENT_CONFIG.get("scorecards") or {}
 SCORECARD_CONFIGS = (
     _scorecard.get("sections", {}) if _scorecard.get("enabled", True) else {}

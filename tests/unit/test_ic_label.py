@@ -203,3 +203,42 @@ def test_convention_matching_cases_need_no_reason():
     assert check_harmonise_hash("kenda-raw", None, None, None, trained_declared=False)["cross_convention_reason"] is None
     assert check_harmonise_hash("kenda-zharm", A, A, None, trained_declared=True)["harmonise_hash_check"] == "match"
     assert check_harmonise_hash("reach1", None, None, None, trained_declared=True)["harmonise_hash_check"] == "n/a"
+
+
+# --- process-model guard (dev-eval msg 996): z-harmonised runs only in the main process -----------
+from evalml.ic_label import check_no_spawn  # noqa: E402
+
+_ZHARM_CFG = {"input": {"test-zharm": {"use_original_paths": True}}}
+
+
+def test_no_spawn_default_runner_passes():
+    assert check_no_spawn(dict(_ZHARM_CFG)).startswith("OK: z-harmonised run uses runner=default")
+    assert check_no_spawn({**_ZHARM_CFG, "runner": "default"}).startswith("OK")
+
+
+@pytest.mark.parametrize("runner", ["parallel", {"parallel": {"cluster": "manual"}}, {"parallel": {"cluster": "slurm"}},
+                                    "something-new"])
+def test_no_spawn_parallel_or_unknown_runner_fails(runner):
+    with pytest.raises(ValueError, match="main inference process"):
+        check_no_spawn({**_ZHARM_CFG, "runner": runner})
+
+
+def test_no_spawn_cluster_key_fails():
+    with pytest.raises(ValueError, match="cluster="):
+        check_no_spawn({**_ZHARM_CFG, "cluster": "manual"})
+
+
+def test_no_spawn_evalml_multi_gpu_launch_fails():
+    with pytest.raises(ValueError, match="multi-GPU"):
+        check_no_spawn(dict(_ZHARM_CFG), evalml_parallel=True)
+
+
+def test_no_spawn_expected_ic_alone_triggers_the_rule():
+    cfg = {"input": {"test": {"use_original_paths": True}}, "runner": "parallel"}
+    with pytest.raises(ValueError):
+        check_no_spawn(cfg, expected_ic="kenda-zharm")
+
+
+def test_no_spawn_non_zharm_runs_unrestricted():
+    cfg = {"input": {"test": {"use_original_paths": True}}, "runner": "parallel"}
+    assert "not restricted" in check_no_spawn(cfg, expected_ic="kenda-raw", evalml_parallel=True)
