@@ -124,6 +124,14 @@ class RunConfig(BaseModel):
             "required (checkpoint metadata or train_harmonise_sha256). Not part of the run hash."
         ),
     )
+    cross_convention_reason: str | None = Field(
+        None,
+        description=(
+            "Required to run a checkpoint trained WITHOUT harmonisation on kenda-zharm ICs (IC guard); "
+            "recorded in ic_label.json. A checkpoint trained with harmonisation must run on kenda-zharm. "
+            "Not part of the run hash."
+        ),
+    )
     train_harmonise_sha256: str | None = Field(
         None,
         pattern=r"^[0-9a-f]{64}$",

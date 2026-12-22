@@ -49,6 +49,7 @@ runs:
       label: stormy-plateau (KENDA ICs, z harmonised)
       expected_ic: kenda-zharm
       trained_with_harmonise: false  # stormy-plateau: trained on REA-L-CH1
+      cross_convention_reason: "REA-L-trained; harmonised KENDA ICs reproduce its training convention"
       steps: 0/72/6
       config: resources/inference/configs/sgm-multidataset-forecaster-kendach1-zharm-od.yaml
       extra_requirements:

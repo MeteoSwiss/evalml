@@ -544,6 +544,19 @@
           "description": "Whether the checkpoint was trained with z harmonisation (ops/vci_harmonise.py). Required for KENDA-IC runs unless the checkpoint config records dataloader.vci.harmonise_z / VCI_HARMONISE_Z; if both are present they must agree. When true, a training hash is required (checkpoint metadata or train_harmonise_sha256). Not part of the run hash.",
           "title": "Trained With Harmonise"
         },
+        "cross_convention_reason": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Required to run a checkpoint trained WITHOUT harmonisation on kenda-zharm ICs (IC guard); recorded in ic_label.json. A checkpoint trained with harmonisation must run on kenda-zharm. Not part of the run hash.",
+          "title": "Cross Convention Reason"
+        },
         "train_harmonise_sha256": {
           "anyOf": [
             {
@@ -1262,6 +1275,19 @@
           "default": null,
           "description": "Whether the checkpoint was trained with z harmonisation (ops/vci_harmonise.py). Required for KENDA-IC runs unless the checkpoint config records dataloader.vci.harmonise_z / VCI_HARMONISE_Z; if both are present they must agree. When true, a training hash is required (checkpoint metadata or train_harmonise_sha256). Not part of the run hash.",
           "title": "Trained With Harmonise"
+        },
+        "cross_convention_reason": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Required to run a checkpoint trained WITHOUT harmonisation on kenda-zharm ICs (IC guard); recorded in ic_label.json. A checkpoint trained with harmonisation must run on kenda-zharm. Not part of the run hash.",
+          "title": "Cross Convention Reason"
         },
         "train_harmonise_sha256": {
           "anyOf": [

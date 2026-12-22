@@ -72,6 +72,7 @@ from evalml.ic_label import (  # noqa: E402
 )
 
 A, B = "a" * 64, "b" * 64
+REASON = "REA-L-trained; harmonised KENDA ICs reproduce its training convention"
 
 
 def test_find_train_sha():
@@ -83,15 +84,16 @@ def test_find_train_sha():
 
 
 def test_hash_check():
-    nt = dict(trained_declared=False)  # stormy-plateau / sp-kenda-B: trained without harmonisation
-    assert check_harmonise_hash("kenda-zharm", A, None, None, **nt)["harmonise_hash_check"].startswith(
+    nt = dict(trained_declared=False)  # sp-kenda-B style: trained without harmonisation
+    sp = dict(trained_declared=False, cross_convention_reason=REASON)  # stormy-plateau reference
+    assert check_harmonise_hash("kenda-zharm", A, None, None, **sp)["harmonise_hash_check"].startswith(
         "checkpoint trained without harmonisation")
-    assert check_harmonise_hash("kenda-zharm(overlay)", None, None, None, **nt)["harmonise_hash_check"].startswith(
+    assert check_harmonise_hash("kenda-zharm(overlay)", None, None, None, **sp)["harmonise_hash_check"].startswith(
         "checkpoint trained without")
     assert check_harmonise_hash("kenda-raw", None, None, None, **nt)["harmonise_hash_check"].startswith("n/a")
     assert check_harmonise_hash("reach1", None, None, None)["harmonise_hash_check"] == "n/a"
     with pytest.raises(ValueError, match="no vci_harmonise sha256"):
-        check_harmonise_hash("kenda-zharm", None, None, None, **nt)
+        check_harmonise_hash("kenda-zharm", None, None, None, **sp)
     with pytest.raises(ValueError, match="declared"):
         check_harmonise_hash("kenda-zharm", A, A, B, trained_declared=True)
 
@@ -111,7 +113,7 @@ def test_trained_with_harmonise_no_hash_fails():
     for kw in (dict(trained_declared=True), dict(trained_embedded=True)):
         with pytest.raises(ValueError, match="no training hash"):
             check_harmonise_hash("kenda-zharm", A, None, None, **kw)
-        with pytest.raises(ValueError, match="no training hash"):
+        with pytest.raises(ValueError, match="convention mismatch"):  # raw ICs fail first
             check_harmonise_hash("kenda-raw", None, None, None, **kw)
 
 
@@ -170,7 +172,34 @@ def test_training_side_metadata_structure():
     with pytest.raises(ValueError, match="!= training"):
         check_harmonise_hash("kenda-zharm", B, find_train_harmonise_sha(m), None,
                              trained_embedded=find_trained_with_harmonise(m))
-    m = _meta(False, "unset")  # sp-kenda-B style
+    m = _meta(False, "unset")  # not harmonised: zharm ICs only with a cross-convention reason
     r = check_harmonise_hash("kenda-zharm", A, find_train_harmonise_sha(m), None,
-                             trained_embedded=find_trained_with_harmonise(m))
+                             trained_embedded=find_trained_with_harmonise(m), cross_convention_reason=REASON)
     assert r["harmonise_hash_check"].startswith("checkpoint trained without harmonisation")
+
+
+def test_convention_trained_with_harmonise_on_raw_fails():
+    for kw in (dict(trained_declared=True), dict(trained_embedded=True)):
+        with pytest.raises(ValueError, match="convention mismatch.*with harmonisation run on raw"):
+            check_harmonise_hash("kenda-raw", None, A, None, **kw)
+
+
+def test_convention_untrained_on_zharm_without_reason_fails():
+    for derived in ("kenda-zharm", "kenda-zharm(overlay)"):
+        for kw in (dict(trained_declared=False), dict(trained_embedded=False)):
+            with pytest.raises(ValueError, match="convention mismatch.*without harmonisation"):
+                check_harmonise_hash(derived, A, None, None, **kw)
+    with pytest.raises(ValueError, match="convention mismatch"):  # empty reason is no reason
+        check_harmonise_hash("kenda-zharm", A, None, None, trained_declared=False, cross_convention_reason="")
+
+
+def test_convention_untrained_on_zharm_with_reason_passes_and_is_recorded():
+    r = check_harmonise_hash("kenda-zharm", A, None, None, trained_declared=False, cross_convention_reason=REASON)
+    assert r["cross_convention_reason"] == REASON
+    assert r["harmonise_hash_check"].startswith("checkpoint trained without harmonisation")
+
+
+def test_convention_matching_cases_need_no_reason():
+    assert check_harmonise_hash("kenda-raw", None, None, None, trained_declared=False)["cross_convention_reason"] is None
+    assert check_harmonise_hash("kenda-zharm", A, A, None, trained_declared=True)["harmonise_hash_check"] == "match"
+    assert check_harmonise_hash("reach1", None, None, None, trained_declared=True)["harmonise_hash_check"] == "n/a"

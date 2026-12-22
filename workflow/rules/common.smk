@@ -36,6 +36,7 @@ RUN_HASH_EXCLUDE = {
     "_label_config",
     "train_harmonise_sha256",
     "trained_with_harmonise",
+    "cross_convention_reason",
     "allow_harmonise_hash_mismatch",
     "harmonise_hash_mismatch_reason",
 }

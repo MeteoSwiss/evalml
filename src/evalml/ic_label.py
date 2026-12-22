@@ -174,7 +174,7 @@ def find_trained_with_harmonise(metadata) -> bool | None:
 def check_harmonise_hash(derived: str, inference_sha: str | None, train_sha_embedded: str | None,
                          train_sha_declared: str | None, allow_mismatch: bool = False,
                          reason: str | None = None, trained_embedded: bool | None = None,
-                         trained_declared: bool | None = None) -> dict:
+                         trained_declared: bool | None = None, cross_convention_reason: str | None = None) -> dict:
     """Harmonisation-hash rule for KENDA-IC runs (reviewer-1).
 
     trained-with-harmonisation comes from the checkpoint config (find_trained_with_harmonise), else
@@ -182,11 +182,17 @@ def check_harmonise_hash(derived: str, inference_sha: str | None, train_sha_embe
     KENDA-IC run. A checkpoint trained with harmonisation REQUIRES a training hash (checkpoint
     metadata, else run entry `train_harmonise_sha256`), and a kenda-zharm run must match it at
     inference (override: allow_harmonise_hash_mismatch + reason). "Inference hash recorded only" is
-    allowed just for checkpoints trained without harmonisation."""
+    allowed just for checkpoints trained without harmonisation.
+
+    Convention match ("each model runs in the convention it was trained in", reviewer-1): a
+    checkpoint trained with harmonisation must run on kenda-zharm ICs (kenda-raw fails); one trained
+    without it may run on kenda-zharm ICs only with a run-entry `cross_convention_reason`, which is
+    recorded (stormy-plateau: REA-L-trained; harmonised KENDA reproduces its training convention)."""
     base = derived.split("(")[0]
     out = {"inference_harmonise_sha256": inference_sha, "train_harmonise_sha256": None,
            "train_harmonise_sha256_source": None, "trained_with_harmonise": None,
-           "trained_with_harmonise_source": None, "harmonise_hash_check": "n/a"}
+           "trained_with_harmonise_source": None, "harmonise_hash_check": "n/a",
+           "cross_convention_reason": None}
     if trained_embedded is not None and trained_declared is not None and trained_embedded != trained_declared:
         raise ValueError(f"run entry trained_with_harmonise={trained_declared} contradicts the checkpoint "
                          f"config (harmonise_z={trained_embedded})")
@@ -205,6 +211,14 @@ def check_harmonise_hash(derived: str, inference_sha: str | None, train_sha_embe
     if trained is None:
         raise ValueError("KENDA-IC run: the checkpoint config does not record harmonise_z; declare "
                          "trained_with_harmonise: true|false in the run entry")
+    if trained and base == "kenda-raw":
+        raise ValueError("convention mismatch: checkpoint trained with harmonisation run on raw KENDA ICs "
+                         "(must be kenda-zharm)")
+    if not trained and base == "kenda-zharm":
+        if not cross_convention_reason:
+            raise ValueError("convention mismatch: checkpoint trained without harmonisation run on kenda-zharm ICs; "
+                             "set cross_convention_reason in the run entry if intended")
+        out["cross_convention_reason"] = cross_convention_reason
     if trained and not train:
         raise ValueError("checkpoint trained with harmonisation but no training hash: not in the checkpoint "
                          "metadata and no train_harmonise_sha256 in the run entry")

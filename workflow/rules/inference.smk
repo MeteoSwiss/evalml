@@ -457,6 +457,7 @@ rule inference_ic_check:
         expected_ic=lambda wc: str(RUN_CONFIGS[wc.run_id].get("expected_ic")),
         train_sha=lambda wc: str(RUN_CONFIGS[wc.run_id].get("train_harmonise_sha256")),
         trained_declared=lambda wc: str(RUN_CONFIGS[wc.run_id].get("trained_with_harmonise")),
+        cross_reason=lambda wc: str(RUN_CONFIGS[wc.run_id].get("cross_convention_reason")),
         allow_mismatch=lambda wc: bool(
             RUN_CONFIGS[wc.run_id].get("allow_harmonise_hash_mismatch", False)
         ),
@@ -504,8 +505,13 @@ rule inference_ic_check:
                     none(params.mismatch_reason),
                     find_trained_with_harmonise(ckpt_meta),
                     trained_declared,
+                    none(params.cross_reason),
                 )
             )
             fh.write(f"OK: harmonise hash check: {result['harmonise_hash_check']}\n")
+            if result.get("cross_convention_reason"):
+                fh.write(
+                    f"OK: cross-convention run, reason: {result['cross_convention_reason']}\n"
+                )
         with open(output[0], "w") as fh:
             json.dump(result, fh, indent=1, default=str)
