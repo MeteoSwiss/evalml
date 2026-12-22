@@ -13,6 +13,7 @@ from evalml.dataset_pins import (
     check_covers,
     check_experiment,
     check_pin,
+    content_sha256,
     fingerprint,
     load_pins,
     read_dates,
@@ -147,3 +148,50 @@ def test_repo_pin_file_loads():
     pins = load_pins()
     assert any(p["uuid"] == "f258284d-3988-4476-9bb6-6e0b6718ad36" for p in pins.values())
     assert all(k.startswith("/") for k in pins)
+
+
+# --- same uuid, different realpaths (board 1079) and content pin (board 1077) ----------------------
+def test_same_uuid_pins_resolve_by_realpath_and_never_cross_match(tmp_path):
+    raw = make_zarr(tmp_path / "raw.zarr", uuid="shared")
+    ov = make_zarr(tmp_path / "overlay.zarr", uuid="shared")
+    pins = pins_file(tmp_path, {**pin_of(raw, "raw"), **pin_of(ov, "overlay")})
+    assert check_pin(fingerprint(raw), pins)["name"] == "raw"
+    assert check_pin(fingerprint(ov), pins)["name"] == "overlay"
+    only_raw = {k: v for k, v in pins.items() if v["name"] == "raw"}
+    with pytest.raises(PinError, match="not pinned"):
+        check_pin(fingerprint(ov), only_raw)  # same uuid and facts, other path: no fallback to raw's pin
+
+
+def test_duplicate_realpath_in_pin_file_fails(tmp_path):
+    z = make_zarr(tmp_path / "a.zarr")
+    fp = pin_of(z)["ds"]
+    p = tmp_path / "pins.yaml"
+    p.write_text(yaml.safe_dump({"datasets": {"a": fp, "b": fp}}))
+    with pytest.raises(PinError, match="share the realpath"):
+        load_pins(p)
+
+
+def _with_data(path, value):
+    g = zarr.open_group(str(path), mode="a")
+    n = len(g["dates"])
+    g.create_dataset("data", data=np.full((n, 2, 1, 4), value, dtype="f4"), overwrite=True)
+    return path
+
+
+def test_content_pin_detects_rewrite_with_identical_metadata(tmp_path):
+    z = _with_data(make_zarr(tmp_path / "ov.zarr"), 1.0)
+    times = ["2025-01-01T00:00:00", "2025-01-01T06:00:00"]
+    pin = pin_of(z, "ov")
+    pin["ov"]["content_pin"] = {"times": times, "variables": ["z"], "sha256": content_sha256(z, times, ["z"])}
+    pins = pins_file(tmp_path, pin)
+    assert check_pin(fingerprint(z), pins)["name"] == "ov"
+    g = zarr.open_group(str(z), mode="a")
+    g["data"][6, 1, 0, 0] = 2.0  # rewrite one value at a pinned time; .zattrs untouched
+    with pytest.raises(PinError, match="content sha256"):
+        check_pin(fingerprint(z), pins)
+
+
+def test_content_pin_missing_time_fails(tmp_path):
+    z = _with_data(make_zarr(tmp_path / "ov.zarr"), 1.0)
+    with pytest.raises(PinError, match="not on the date axis"):
+        content_sha256(z, ["2030-01-01T00:00:00"], ["z"])

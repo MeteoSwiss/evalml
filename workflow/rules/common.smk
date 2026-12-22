@@ -25,6 +25,7 @@ ENV_HASH_FIELDS = {
     "checkpoint",
     "extra_requirements",
     "disable_local_eccodes_definitions",
+    "inference_venv",  # only when set: env_ids of squashfs runs are unchanged
 }
 # Fields excluded from ALL hashing (display/resource metadata only).
 RUN_HASH_EXCLUDE = {
@@ -406,6 +407,8 @@ def env_entry_hash(run_config: dict, model_type: str) -> str:
     - For temporal downscalers: the forecaster's env_id (different upstream model)
     """
     cfg = {k: v for k, v in run_config.items() if k in ENV_HASH_FIELDS}
+    if cfg.get("inference_venv") is None:
+        cfg.pop("inference_venv", None)  # unset: env_ids of squashfs runs stay as they were
     configs_to_hash = [cfg]
     if model_type == "temporal_downscaler" and run_config.get("forecaster"):
         # environment depends on which forecaster model (not which run config)
@@ -629,6 +632,38 @@ for _run_id, _rc in RUN_CONFIGS.items():
                         evalml_parallel=evalml_parallel_launch(_run_id))
     except ValueError as _e:
         raise ValueError(f"run {_run_id} ({_rc['config']}): {_e}") from None
+
+# Canonical test-zharm plugin (board 1002/1021): a run whose inference config reads `test-zharm` must use
+# an existing venv (`inference_venv`, probed by inference_venv_check); the evalml copy of the plugin
+# (tools/crps-improve/vci-anemoi-inference) is retired, so squashfs + extra_requirements is refused.
+from evalml.plugin_guard import uses_test_zharm as _uses_test_zharm
+
+for _run_id, _rc in RUN_CONFIGS.items():
+    if isinstance(_rc.get("config"), str) and Path(_rc["config"]).is_file():
+        _icfg = yaml.safe_load(Path(_rc["config"]).read_text()) or {}
+    else:
+        _icfg = _rc.get("config") if isinstance(_rc.get("config"), dict) else {}
+    if _uses_test_zharm(_icfg) and not _rc.get("inference_venv"):
+        raise ValueError(
+            f"run {_run_id}: input test-zharm needs `inference_venv` (the canonical plugin in the "
+            f"workspace .venv); the evalml copy via extra_requirements is retired (board 1002)"
+        )
+    if _rc.get("inference_venv") and any(
+        "vci-anemoi-inference" in str(r) for r in _rc.get("extra_requirements", [])
+    ):
+        raise ValueError(f"run {_run_id}: the retired evalml vci-anemoi-inference copy in extra_requirements")
+
+# Probe + validate every distinct inference_venv at load (about 1 s each): a venv changed since its
+# venv_check.json was written fails here, before any job, on every invocation.
+from evalml.plugin_guard import probe_venv as _probe_venv, validate as _validate_venv
+
+INFERENCE_VENV_PLUGIN = {}
+for _venv in sorted({_rc["inference_venv"] for _rc in RUN_CONFIGS.values() if _rc.get("inference_venv")}):
+    INFERENCE_VENV_PLUGIN[_venv] = _validate_venv(
+        _probe_venv(_venv),
+        config.get("canonical_plugin_dir") or "/scratch/mch/cosuna/varda-crps-improve/ws/packages/local",
+    )
+
 
 # improve_varda-crps dataset pins (evalml.dataset_pins, config/dataset_pins.yaml): every zarr an
 # `expected_ic` run reads (its metadata patch's cutout) and the truth zarr must be referenced by its

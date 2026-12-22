@@ -1,6 +1,7 @@
 # improve_varda-crps dataset pins (evalml.dataset_pins). Generated 2026-12-22 from the live zarrs; any change
 # to uuid, .zattrs, first/last date, frequency or variables fails the workflow before any job. Keys are names;
 # configs must reference `realpath` exactly (no symlinks/aliases).
+# ic_label: the IC convention a run reading this zarr as its regional dataset gets (evalml.ic_label; by realpath).
 datasets:
   kenda-ich1-ifsnames-v1.0:
     note: KENDA-CH1 analysis, IFS names; IC source for kenda-raw/zharm runs
@@ -21,6 +22,7 @@ datasets:
     - '2024-04-24T10:00:00'
     - '2024-04-24T11:00:00'
     - '2024-04-24T12:00:00'
+    ic_label: kenda-raw
   kenda-ich1-v1.0:
     note: KENDA-CH1 analysis, ICON names; truth
     realpath: /store_new/mch/msopr/ml/datasets/mch-ich1-1km-2024-2025-1h-pl13-v1.0.zarr
@@ -40,6 +42,7 @@ datasets:
     - '2024-04-24T10:00:00'
     - '2024-04-24T11:00:00'
     - '2024-04-24T12:00:00'
+    ic_label: truth
   kenda-ich1-ifsnames-v2.0:
     note: KENDA-CH1 to 2026-07-24 (identical to v1.0 on the overlap); JFM 2026 ICs
     realpath: /store_new/mch/msopr/ml/datasets/mch-ich1-1km-2024-2026-1h-pl13-ifsnames-v2.0.zarr
@@ -59,6 +62,7 @@ datasets:
     - '2024-04-24T10:00:00'
     - '2024-04-24T11:00:00'
     - '2024-04-24T12:00:00'
+    ic_label: kenda-raw
   ifs-od-combined-land:
     note: IFS-OD n320 global; aliases .../aifs-od-an-oper-0001-mars-n320-2016-2025-6h-v1-for-single-v2.zarr and /store_new/.../...-combined-land.zarr
     realpath: /capstor/store/cscs/director2/d_weather/ai-ml-2/datasets/aifs-od-an-oper-0001-mars-n320-2016-2026-6h-v1-combined-land.zarr
@@ -71,6 +75,7 @@ datasets:
     n_variables: 155
     variables_sha256: a4792cb1b1d4b049a3aa4e086f2880133a47881e8219b3a0ea0fe055c9e1838d
     missing_dates: []
+    ic_label: global
   realch1-ifsnames-v1.0:
     note: REA-L-CH1 v1.0 (stormy-plateau training data); reach1 ICs
     realpath: /store_new/mch/msopr/ml/datasets/mch-realch1-fdb-1km-2005-2025-1h-pl13-ifsnames-v1.0.zarr
@@ -83,6 +88,7 @@ datasets:
     n_variables: 115
     variables_sha256: 3d521d4f7d56d1bf4575a2db9a2578f577222a52aa8db9690beabb3d7cc4c518
     missing_dates: []
+    ic_label: reach1
   kenda-zharm-task5-overlay:
     note: task-5 z-harmonised KENDA overlay (10 inits); kenda-zharm(overlay) runs
     realpath: /scratch/mch/cosuna/varda-crps-improve/eval/data/kenda-ich1-zharm-task5.zarr
@@ -102,3 +108,42 @@ datasets:
     - '2024-04-24T10:00:00'
     - '2024-04-24T11:00:00'
     - '2024-04-24T12:00:00'
+    content_pin:
+      note: sha256 of data[t, z_<level>] (stored float32, decompressed, C order), t ascending over the 10 IC-SENS inits and their init-6h, levels as listed (board 1077)
+      times:
+      - '2025-01-02T18:00:00'
+      - '2025-01-03T00:00:00'
+      - '2025-01-11T06:00:00'
+      - '2025-01-11T12:00:00'
+      - '2025-01-19T18:00:00'
+      - '2025-01-20T00:00:00'
+      - '2025-01-28T06:00:00'
+      - '2025-01-28T12:00:00'
+      - '2025-02-05T18:00:00'
+      - '2025-02-06T00:00:00'
+      - '2025-02-14T06:00:00'
+      - '2025-02-14T12:00:00'
+      - '2025-02-22T18:00:00'
+      - '2025-02-23T00:00:00'
+      - '2025-03-03T06:00:00'
+      - '2025-03-03T12:00:00'
+      - '2025-03-11T18:00:00'
+      - '2025-03-12T00:00:00'
+      - '2025-03-20T06:00:00'
+      - '2025-03-20T12:00:00'
+      variables:
+      - z_50
+      - z_100
+      - z_150
+      - z_200
+      - z_250
+      - z_300
+      - z_400
+      - z_500
+      - z_600
+      - z_700
+      - z_850
+      - z_925
+      - z_1000
+      sha256: ad343fde26d1497c7ea16a98ba22cbfbed9a77ae206e88af77cb0d573ec3c33d
+    ic_label: kenda-zharm(overlay)

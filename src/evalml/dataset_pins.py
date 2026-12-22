@@ -75,8 +75,36 @@ def load_pins(path: str | Path = DEFAULT_PINS) -> dict:
         missing = [k for k in ("realpath",) + PIN_FIELDS if k not in pin]
         if missing:
             raise PinError(f"pin {name!r} lacks {missing}")
-        pins[str(pin["realpath"])] = {"name": name, **pin}
+        rp = str(pin["realpath"])
+        if rp in pins:
+            raise PinError(f"pins {pins[rp]['name']!r} and {name!r} share the realpath {rp}")
+        # keyed by realpath, never by uuid: the task-5 overlay carries raw KENDA v1.0's uuid (board 1079)
+        pins[rp] = {"name": name, **pin}
     return pins
+
+
+def content_sha256(path: str | Path, times: Iterable[str], variables: Iterable[str]) -> str:
+    """Content pin (board 1077): sha256 over data[t, v, :, :] (all ensemble members, the stored dtype,
+    decompressed, C order) for t in `times` (ascending, exact timestamps) and v in `variables` (as given).
+    Used where metadata cannot tell datasets apart (the task-5 overlay copies raw KENDA's .zattrs)."""
+    import hashlib
+
+    import numpy as np
+    import zarr
+
+    g = zarr.open(str(path), mode="r")
+    dates = g["dates"][:].astype("datetime64[s]")
+    names = list(g.attrs["variables"])
+    h = hashlib.sha256()
+    for t in sorted(np.datetime64(str(x), "s") for x in times):
+        idx = np.nonzero(dates == t)[0]
+        if len(idx) != 1:
+            raise PinError(f"content pin of {path}: timestamp {t} not on the date axis exactly once")
+        for v in variables:
+            if v not in names:
+                raise PinError(f"content pin of {path}: variable {v} not in the dataset")
+            h.update(np.ascontiguousarray(g["data"][int(idx[0]), names.index(v)]).tobytes())
+    return h.hexdigest()
 
 
 def check_pin(fp: dict, pins: dict, *, require_realpath_reference: bool = True) -> dict:
@@ -90,6 +118,12 @@ def check_pin(fp: dict, pins: dict, *, require_realpath_reference: bool = True) 
     diffs = [f"{k}: pinned {pin[k]!r}, live {fp[k]!r}" for k in PIN_FIELDS if str(pin[k]) != str(fp[k])]
     if diffs:
         raise PinError(f"dataset {fp['realpath']} ({pin['name']}) differs from its pin: " + "; ".join(diffs))
+    cp = pin.get("content_pin")
+    if cp:
+        live = content_sha256(fp["realpath"], cp["times"], cp["variables"])
+        if live != cp["sha256"]:
+            raise PinError(f"dataset {fp['realpath']} ({pin['name']}): content sha256 {live} != pinned {cp['sha256']} "
+                           f"({len(cp['variables'])} variables x {len(cp['times'])} times)")
     return pin
 
 

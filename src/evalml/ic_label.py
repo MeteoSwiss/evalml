@@ -33,7 +33,22 @@ def _regional_dataset(patch: dict) -> str | None:
         return None
 
 
-def _label_from_config(cfg: dict, init_dir: Path) -> tuple[str, dict]:
+def _label_from_name(key, regional: str | None) -> str:
+    if key == "test" and regional:
+        name = Path(regional).name
+        if "zharm" in name and "ich1" in name:
+            return "kenda-zharm(overlay)"
+        if name.startswith("mch-ich1-"):
+            return "kenda-raw"
+        if name.startswith("mch-realch1-"):
+            return "reach1"
+    return "unknown"
+
+
+def _label_from_config(cfg: dict, init_dir: Path, pins: dict | None = None) -> tuple[str, dict]:
+    """IC label of one resolved inference config. With `pins` (evalml.dataset_pins.load_pins, keyed by
+    realpath, never by uuid: the overlay carries raw KENDA's uuid) the regional dataset is identified by
+    its realpath's pin `ic_label`; the file-name rule must agree, and an unpinned dataset is `unknown`."""
     inp = cfg.get("input")
     key = next(iter(inp)) if isinstance(inp, dict) and len(inp) == 1 else inp
     ev = {"input": key}
@@ -46,21 +61,33 @@ def _label_from_config(cfg: dict, init_dir: Path) -> tuple[str, dict]:
         if p.is_file():
             regional = _regional_dataset(yaml.safe_load(p.read_text()))
     ev["regional_dataset"] = regional
+    pin_label = None
+    if pins is not None and regional:
+        import os
+
+        pin = pins.get(os.path.realpath(regional))
+        ev["regional_pin"] = pin["name"] if pin else None
+        pin_label = pin.get("ic_label") if pin else None
+        if pin_label is None:
+            ev["label_source"] = "pins: regional dataset not pinned or no ic_label"
     if key == "test-zharm":
         ev["vci_harmonise_path"] = (inp.get(key) or {}).get("vci_harmonise_path")
+        if pins is not None and pin_label != "kenda-raw":
+            raise ValueError(f"test-zharm must read raw KENDA; regional dataset {regional} is pinned as {pin_label}")
         return "kenda-zharm", ev
-    if key == "test" and regional:
-        name = Path(regional).name
-        if "zharm" in name and "ich1" in name:
-            return "kenda-zharm(overlay)", ev
-        if name.startswith("mch-ich1-"):
-            return "kenda-raw", ev
-        if name.startswith("mch-realch1-"):
-            return "reach1", ev
-    return "unknown", ev
+    by_name = _label_from_name(key, regional)
+    if pins is None:
+        ev["label_source"] = "file name"
+        return by_name, ev
+    if pin_label is None or key != "test":
+        return "unknown", ev
+    if by_name != pin_label:
+        raise ValueError(f"regional dataset {regional}: pinned as {pin_label} but its name says {by_name}")
+    ev["label_source"] = "pin (realpath)"
+    return pin_label, ev
 
 
-def derive_ic(init_dir: Path, log_dir: Path) -> dict:
+def derive_ic(init_dir: Path, log_dir: Path, pins: dict | None = None) -> dict:
     """Derive the IC label of one (run, init) and cross-check it with the inference logs.
     Raises ValueError if members disagree or the log evidence contradicts the label."""
     init_dir, log_dir = Path(init_dir), Path(log_dir)
@@ -69,7 +96,7 @@ def derive_ic(init_dir: Path, log_dir: Path) -> dict:
         raise ValueError(f"no resolved inference config in {init_dir}")
     labels, evidence = set(), {}
     for c in cfgs:
-        lab, ev = _label_from_config(yaml.safe_load(c.read_text()), init_dir)
+        lab, ev = _label_from_config(yaml.safe_load(c.read_text()), init_dir, pins)
         labels.add(lab)
         evidence[c.name] = ev
     if len(labels) != 1:

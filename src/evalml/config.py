@@ -94,7 +94,7 @@ class RunConfig(BaseModel):
     # Identity contract: fields that determine the inference ENVIRONMENT (venv, squashfs).
     # Changing any of these requires a new environment to be built.
     ENV_FIELDS: ClassVar[FrozenSet[str]] = frozenset(
-        {"checkpoint", "extra_requirements", "disable_local_eccodes_definitions"}
+        {"checkpoint", "extra_requirements", "disable_local_eccodes_definitions", "inference_venv"}
     )
     checkpoint: str = Field(
         ...,
@@ -159,6 +159,14 @@ class RunConfig(BaseModel):
             "or '0/33/6' up to 30 h."
         ),
     )
+    inference_venv: str | None = Field(
+        None,
+        description="Absolute path of an existing virtual environment to run inference in, instead of "
+        "building one from the checkpoint's requirements (no squashfs, no extra_requirements). Before any "
+        "inference job evalml probes it and fails unless it carries exactly the canonical `test-zharm` "
+        "plugin (evalml.plugin_guard); the probe is written to data/runs/{env_id}/venv_check.json. "
+        "Part of the environment hash.",
+    )
     extra_requirements: List[str] = Field(
         default_factory=list,
         description="List of extra dependencies to install for this model. "
@@ -189,6 +197,19 @@ class RunConfig(BaseModel):
     config: Dict[str, Any] | str
 
     model_config = {"extra": "forbid"}
+
+    @model_validator(mode="after")
+    def validate_inference_venv(self):
+        if self.inference_venv is None:
+            return self
+        if not self.inference_venv.startswith("/"):
+            raise ValueError(f"inference_venv must be an absolute path, got {self.inference_venv!r}")
+        if self.extra_requirements:
+            raise ValueError(
+                "inference_venv uses an existing environment: extra_requirements cannot be installed "
+                "into it, remove them (install into the venv itself instead)."
+            )
+        return self
 
     @field_validator("checkpoint")
     def resolve_registered_model(cls, v: str) -> str:

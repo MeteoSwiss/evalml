@@ -1,3 +1,5 @@
+# RETIRED for new runs (board 1002): uses the evalml copy of the plugin; evalml now refuses
+# test-zharm without inference_venv. Use sgm-multidataset-forecaster-kendach1-zharm-ws-od.yaml.
 # Stage-3 ens-sgm checkpoints with KENDA-CH1 + IFS-od initial conditions, z harmonised at read time
 # (ic=kenda-zharm; any date, raw KENDA zarr via the kendach1-od patch).
 # Stage-3 ens-sgm checkpoints (REA-L-CH1 cut into ERA5 n320): read the checkpoint test split

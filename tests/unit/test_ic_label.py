@@ -242,3 +242,39 @@ def test_no_spawn_expected_ic_alone_triggers_the_rule():
 def test_no_spawn_non_zharm_runs_unrestricted():
     cfg = {"input": {"test": {"use_original_paths": True}}, "runner": "parallel"}
     assert "not restricted" in check_no_spawn(cfg, expected_ic="kenda-raw", evalml_parallel=True)
+
+
+# --- labels by pinned realpath, never by uuid (board 1079): overlay and raw KENDA share a uuid -----
+def _pins(**by_path):
+    return {p: {"name": n, "uuid": "8ef68675", "ic_label": lab} for p, (n, lab) in by_path.items()}
+
+
+PINS = _pins(**{KENDA: ("raw", "kenda-raw"), OVERLAY: ("overlay", "kenda-zharm(overlay)"), REAL: ("real", "reach1")})
+
+
+@pytest.mark.parametrize("regional,label", [(KENDA, "kenda-raw"), (OVERLAY, "kenda-zharm(overlay)"), (REAL, "reach1")])
+def test_label_by_pin_same_uuid_never_cross_matches(tmp_path, regional, label):
+    r = derive_ic(*_run(tmp_path, {"test": {}}, regional, 0), PINS)
+    assert r["ic"] == label and r["evidence"]["config_001.yaml"]["label_source"] == "pin (realpath)"
+
+
+def test_label_unpinned_is_unknown(tmp_path):
+    r = derive_ic(*_run(tmp_path, {"test": {}}, "/elsewhere/mch-ich1-copy.zarr", 0), PINS)
+    assert r["ic"] == "unknown"
+    with pytest.raises(ValueError):
+        check_expected(r["ic"], "kenda-raw")
+
+
+def test_label_pin_and_name_disagree_fails(tmp_path):
+    pins = _pins(**{KENDA: ("raw", "kenda-zharm(overlay)")})
+    with pytest.raises(ValueError, match="pinned as"):
+        derive_ic(*_run(tmp_path, {"test": {}}, KENDA, 0), pins)
+
+
+def test_zharm_input_on_overlay_fails(tmp_path):
+    with pytest.raises(ValueError, match="must read raw KENDA"):
+        derive_ic(*_run(tmp_path, {"test-zharm": {}}, OVERLAY, 1), PINS)
+
+
+def test_zharm_input_on_raw_kenda_with_pins(tmp_path):
+    assert derive_ic(*_run(tmp_path, {"test-zharm": {}}, KENDA, 1), PINS)["ic"] == "kenda-zharm"

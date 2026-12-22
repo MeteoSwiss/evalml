@@ -595,6 +595,19 @@
           "title": "Steps",
           "type": "string"
         },
+        "inference_venv": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Absolute path of an existing virtual environment to run inference in, instead of building one from the checkpoint's requirements (no squashfs, no extra_requirements). Before any inference job evalml probes it and fails unless it carries exactly the canonical `test-zharm` plugin (evalml.plugin_guard); the probe is written to data/runs/{env_id}/venv_check.json. Part of the environment hash.",
+          "title": "Inference Venv"
+        },
         "extra_requirements": {
           "description": "List of extra dependencies to install for this model. These will be added to the requirements.txt file in the run directory.",
           "items": {
@@ -1326,6 +1339,19 @@
           "description": "Forecast lead times in hours, formatted as 'start/end/step'. The range includes the start lead time and continues with the given step until reaching or exceeding the end lead time. Example: '0/120/6' for lead times every 6 hours up to 120 h, or '0/33/6' up to 30 h.",
           "title": "Steps",
           "type": "string"
+        },
+        "inference_venv": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Absolute path of an existing virtual environment to run inference in, instead of building one from the checkpoint's requirements (no squashfs, no extra_requirements). Before any inference job evalml probes it and fails unless it carries exactly the canonical `test-zharm` plugin (evalml.plugin_guard); the probe is written to data/runs/{env_id}/venv_check.json. Part of the environment hash.",
+          "title": "Inference Venv"
         },
         "extra_requirements": {
           "description": "List of extra dependencies to install for this model. These will be added to the requirements.txt file in the run directory.",

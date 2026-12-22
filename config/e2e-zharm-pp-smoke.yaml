@@ -1,7 +1,7 @@
 # yaml-language-server: $schema=../workflow/tools/config.schema.json
 description: |
   improve_varda-crps smoke test of ic=kenda-zharm at read time: stormy-plateau with the
-  `test-zharm` input (vci-anemoi-inference plugin, ops/vci_harmonise.py) on the raw KENDA zarr,
+  `test-zharm` input (canonical ws packages/local plugin + vci_harmonise, ws .venv) on the raw KENDA zarr,
   1 init, 2 members (seed 0: member 001 = seed 1, as in task-5 run 8e9e; evalml needs >= 2), 0/12/6.
 
 config_label: e2e-zharm-pp-smoke
@@ -17,10 +17,10 @@ runs:
       trained_with_harmonise: false  # stormy-plateau: trained on REA-L-CH1
       cross_convention_reason: "REA-L-trained; harmonised KENDA ICs reproduce its training convention"
       steps: 0/12/6
-      config: resources/inference/configs/sgm-multidataset-forecaster-kendach1-zharm-pp-od.yaml
-      extra_requirements:
-        - anemoi-inference==0.11.1
-        - /scratch/mch/cosuna/varda-crps-improve/eval/evalml/tools/crps-improve/vci-anemoi-inference
+      config: resources/inference/configs/sgm-multidataset-forecaster-kendach1-zharm-ws-od.yaml
+      # canonical plugin (board 1002): the workspace .venv (ws crps-improve/sp-kenda-diag, d02f33f + 0003),
+      # probed before any job (inference_venv_check); no squashfs, no extra_requirements
+      inference_venv: /scratch/mch/cosuna/varda-crps-improve/ws/.venv
       ensemble:
         members: 2
         seed: 0

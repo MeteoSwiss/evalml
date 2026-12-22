@@ -89,6 +89,51 @@ rule inference_denylist_check:
             json.dump(report, fh, indent=1, default=str)
 
 
+# inference_venv runs (evalml.plugin_guard): probe the existing venv with its own interpreter and fail
+# closed unless it carries exactly the canonical test-zharm plugin (one entry point,
+# vci_anemoi_inference:TestZHarmInput, module under <ws>/packages/local/, retired copy absent).
+# The venv is also probed and validated at every workflow load (common.smk), so a venv changed since
+# this record was written fails before any job; the record itself does not re-trigger finished runs.
+rule inference_venv_check:
+    input:
+        "src/evalml/plugin_guard.py",
+        metadata=OUT_ROOT / "data/runs/{env_id}/anemoi.json",
+    output:
+        OUT_ROOT / "data/runs/{env_id}/venv_check.json",
+    log:
+        OUT_ROOT / "logs/inference_venv_check/{env_id}.log",
+    localrule: True
+    params:
+        venv=lambda wc: ENV_CONFIGS[wc.env_id]["inference_venv"],
+        canonical_dir=lambda wc: config.get("canonical_plugin_dir")
+        or "/scratch/mch/cosuna/varda-crps-improve/ws/packages/local",
+    run:
+        import json
+        from evalml.plugin_guard import probe_venv, validate
+
+        rep = probe_venv(params.venv)
+        with open(log[0], "w") as fh:
+            fh.write(json.dumps(rep, indent=1) + "\n")
+            rep["plugin"] = validate(rep, params.canonical_dir)
+            with open(input.metadata) as mf:
+                want = json.load(mf).get("provenance_training", {}).get("python")
+            rep["checkpoint_python"] = want
+            mm = lambda v: ".".join(str(v).split(".")[:2])
+            if want and mm(rep["python_version"]) != mm(want):
+                fh.write(f"WARNING: venv python {rep['python_version']} vs checkpoint python {want}\n")
+            fh.write(f"PASS: {params.venv} has the canonical test-zharm plugin: {rep['plugin']}\n")
+        with open(output[0], "w") as fh:
+            json.dump(rep, fh, indent=1)
+
+
+def _inference_env_input(wc):
+    env_id = RUN_CONFIGS[wc.run_id]["env_id"]
+    if RUN_CONFIGS[wc.run_id].get("inference_venv"):
+        # guard record, not data (the venv itself is re-probed at every workflow load, common.smk)
+        return ancient(OUT_ROOT / f"data/runs/{env_id}/venv_check.json")
+    return OUT_ROOT / f"data/runs/{env_id}/venv.squashfs"
+
+
 # Generate a requirements.txt that contains the information needed
 # to set up a virtual environment for inference of a specific checkpoint.
 # The list of dependencies is taken from the checkpoint's MLFlow run metadata,
@@ -245,8 +290,10 @@ rule inference_prepare_forecaster:
         / f"data/runs/{RUN_CONFIGS[wc.run_id]['env_id']}/inference-last.ckpt",
         config=lambda wc: Path(RUN_CONFIGS[wc.run_id]["config"]).resolve(),
         holdout=lambda wc: holdout_dep(wc) if run_uses_holdout(wc.run_id) else [],
-        denylist=lambda wc: OUT_ROOT
-        / f"data/runs/{RUN_CONFIGS[wc.run_id]['env_id']}/denylist_check.json",
+        # a guard, not data: it must exist (PASS) but its mtime must not re-trigger finished runs
+        denylist=lambda wc: ancient(
+            OUT_ROOT / f"data/runs/{RUN_CONFIGS[wc.run_id]['env_id']}/denylist_check.json"
+        ),
     output:
         config=Path(OUT_ROOT / "data/runs/{run_id}/{init_time}/config.yaml"),
         resources=directory(OUT_ROOT / "data/runs/{run_id}/{init_time}/resources"),
@@ -340,8 +387,7 @@ def _inference_routing_fn(wc):
 rule inference_execute:
     input:
         okfile=_inference_routing_fn,
-        image=lambda wc: OUT_ROOT
-        / f"data/runs/{RUN_CONFIGS[wc.run_id]['env_id']}/venv.squashfs",
+        image=_inference_env_input,
     output:
         okfile=OUT_ROOT / "logs/inference_execute/{run_id}-{init_time}.ok",
     log:
@@ -381,6 +427,13 @@ rule inference_execute:
         gpus=lambda wc: get_execute_resource(wc, "gpu", 1, lambda n, k: k),
     params:
         env_path=lambda wc, input: f"{Path(input.image).resolve()}",
+        # inference_venv runs: no uenv mount, activate the existing venv itself
+        venv=lambda wc: RUN_CONFIGS[wc.run_id].get("inference_venv") or "/user-environment",
+        uenv_flag=lambda wc, input: (
+            ""
+            if RUN_CONFIGS[wc.run_id].get("inference_venv")
+            else f"--uenv={Path(input.image).resolve()}:/user-environment"
+        ),
         workdir=lambda wc: (
             OUT_ROOT / f"data/runs/{wc.run_id}/{wc.init_time}"
         ).resolve(),
@@ -425,7 +478,7 @@ rule inference_execute:
             cd {params.workdir}
 
             _run_inference() {{
-                local VENV=/user-environment
+                local VENV={params.venv}
                 source "$VENV/bin/activate"
 
                 if [ "{params.disable_local_definitions}" = "False" ]; then
@@ -462,7 +515,7 @@ rule inference_execute:
             rc=0
             sbatch --wait \
                 --job-name=anemoi-inference \
-                --uenv={params.env_path}:/user-environment \
+                {params.uenv_flag} \
                 {params.account_flag} \
                 --partition={resources.slurm_partition} \
                 --cpus-per-task={resources.cpus_per_task} \
@@ -487,7 +540,13 @@ rule inference_execute:
 rule inference_ic_check:
     input:
         "src/evalml/ic_label.py",
+        ancient("config/dataset_pins.yaml"),
         okfile=rules.inference_execute.output.okfile,
+        venv_check=lambda wc: (
+            [ancient(OUT_ROOT / f"data/runs/{RUN_CONFIGS[wc.run_id]['env_id']}/venv_check.json")]
+            if RUN_CONFIGS[wc.run_id].get("inference_venv")
+            else []
+        ),
     output:
         OUT_ROOT / "data/runs/{run_id}/{init_time}/ic_label.json",
     log:
@@ -526,7 +585,9 @@ rule inference_ic_check:
         none = lambda s: None if s == "None" else s
         expected = none(params.expected_ic)
         with open(log[0], "w") as fh:
-            result = derive_ic(params.init_dir, params.log_dir)
+            from evalml.dataset_pins import load_pins
+
+            result = derive_ic(params.init_dir, params.log_dir, load_pins())
             result["expected_ic"] = expected
             fh.write(json.dumps(result, indent=1, default=str) + "\n")
             check_expected(result["ic"], expected)
@@ -565,5 +626,24 @@ rule inference_ic_check:
                 fh.write(
                     f"OK: cross-convention run, reason: {result['cross_convention_reason']}\n"
                 )
+            # canonical plugin provenance (board 1002 item 3): every member log of a test-zharm
+            # run must carry the plugin's registry line, equal to the pre-run venv probe
+            if input.venv_check:
+                from evalml.plugin_guard import check_log_provenance
+
+                with open(input.venv_check[0]) as vf:
+                    vc = json.load(vf)
+                result["inference_venv"] = {
+                    k: vc.get(k)
+                    for k in ("venv_realpath", "python_version", "versions", "distributions_sha256")
+                }
+                if result["ic"] == "kenda-zharm":
+                    logs = {
+                        lg.name: lg.read_text(errors="replace")
+                        for lg in sorted(params.log_dir.glob("[0-9][0-9][0-9].log"))
+                    }
+                    result["plugin"] = vc["plugin"]
+                    result["plugin_log_lines"] = check_log_provenance(logs, vc["plugin"])
+                    fh.write(f"OK: canonical plugin in every member log: {result['plugin']}\n")
         with open(output[0], "w") as fh:
             json.dump(result, fh, indent=1, default=str)
