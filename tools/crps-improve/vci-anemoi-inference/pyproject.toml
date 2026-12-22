@@ -1,0 +1,16 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "vci-anemoi-inference"
+version = "0.1.0"
+description = "improve_varda-crps: anemoi-inference input that applies the shared below-ground z harmonisation (ops/vci_harmonise.py)"
+requires-python = ">=3.10"
+dependencies = ["numpy"]
+
+[project.entry-points."anemoi.inference.inputs"]
+test-zharm = "vci_anemoi_inference.inputs:TestZHarmInput"
+
+[tool.setuptools.packages.find]
+where = ["src"]

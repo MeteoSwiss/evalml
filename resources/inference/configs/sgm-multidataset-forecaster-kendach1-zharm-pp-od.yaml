@@ -1,0 +1,87 @@
+# Stage-3 ens-sgm checkpoints with KENDA-CH1 + IFS-od initial conditions, z harmonised at read time
+# (ic=kenda-zharm; any date, raw KENDA zarr via the kendach1-od patch).
+# Stage-3 ens-sgm checkpoints (REA-L-CH1 cut into ERA5 n320): read the checkpoint test split
+# directly (use_original_paths), no metadata patch. Derived from sgm-multidataset-forecaster-global-ich1-oper.yaml.
+# Only the LAM GRIB output is kept: the global n320 field is not needed for this case study.
+lead_time: 120h
+write_initial_state: true
+allow_nans: true
+env:
+  ANEMOI_INFERENCE_NUM_CHUNKS: 8
+input:
+  # ic=kenda-zharm: `test` input + below-ground z harmonisation of the LAM fields, done by the
+  # vci-anemoi-inference plugin (evalml/tools/crps-improve/vci-anemoi-inference; add its path to the run's
+  # extra_requirements) with the team-shared rule, imported read-only from vci_harmonise_path.
+  test-zharm:
+    use_original_paths: true
+    vci_harmonise_path: /scratch/mch/cosuna/varda-crps-improve/ops/vci_harmonise.py
+post_processors:
+- accumulate_from_start_of_forecast:
+    accumulations:
+    - tp
+- forward_transform_filter:
+    rescale:
+      scale: 1000
+      offset: 0
+      param: tp
+- forward_transform_filter:
+    rescale:
+      scale: 1000
+      offset: 0
+      param: TOT_PREC
+output:
+  tee:
+  - grib:
+      path: grib/{date}{time:04}_{step:03}.grib
+      encoding:
+        typeOfGeneratingProcess: 2
+        centre: lssw
+      templates:
+        samples: resources/templates_index_icon.yaml
+      post_processors:
+      - extract_mask:
+          mask: lam_0/cutout_mask
+          as_slice: true
+      - forward_transform_filter:
+          rescale:
+            scale: 100
+            offset: 0
+            param: tcc
+      - forward_transform_filter:
+          rescale:
+            scale: 100
+            offset: 0
+            param: CLCT
+      - forward_transform_filter:
+          rescale:
+            scale: 100
+            offset: 0
+            param: lcc
+      - forward_transform_filter:
+          rescale:
+            scale: 100
+            offset: 0
+            param: CLCL
+      - forward_transform_filter:
+          rescale:
+            scale: 100
+            offset: 0
+            param: mcc
+      - forward_transform_filter:
+          rescale:
+            scale: 100
+            offset: 0
+            param: CLCM
+      - forward_transform_filter:
+          rescale:
+            scale: 100
+            offset: 0
+            param: hcc
+      - forward_transform_filter:
+          rescale:
+            scale: 100
+            offset: 0
+            param: CLCH
+
+# IFS names -> ICON GRIB params for the templates; checkpoint test datasets by full path.
+patch_metadata: resources/sgm-multidataset-kendach1-od-patch.yaml
