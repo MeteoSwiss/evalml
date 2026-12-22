@@ -169,11 +169,14 @@ rule verification_metrics:
     log:
         OUT_ROOT / "logs/verification_metrics/{run_id}-{init_time}.log",
     # Ensembles: every member is loaded and scored, so memory and runtime grow with N.
+    # Sized from sacct MaxRSS (2026-12, ICON-CH1 1 km grid, 6-hourly steps): 5 members x 13 steps
+    # 11.5-14 GB, 11 x 6 steps 11-12 GB, 21 x 13 steps 33-35 GB (~7.5 GB + 0.1 GB per member-step);
+    # 10 GB + 2 GB per member covers 0/120/6. CPU use averaged 6.3 cores over the run.
     resources:
         cpus_per_task=lambda wc: balfrin_cpus(
-            ensemble_scaled(80_000, 2_000)(wc), actual_cpus=24
+            ensemble_scaled(10_000, 2_000)(wc), actual_cpus=8
         ),
-        mem_mb=ensemble_scaled(80_000, 2_000),
+        mem_mb=ensemble_scaled(10_000, 2_000),
         runtime=ensemble_scaled(60, 6, unit="m"),
     # wildcard_constraints:
     # run_id="^" # to avoid ambiguitiy with run_baseline_verif
@@ -237,9 +240,10 @@ rule verification_metrics_aggregation:
         OUT_ROOT / f"data/runs/{{run_id}}/verif_aggregated_{VERIF_HASH}.nc",
     log:
         OUT_ROOT / "logs/verification_metrics_aggregation/{run_id}.log",
+    # MaxRSS 0.2-0.4 GB for 2-10 inits, ~0.4 busy cores (2026-12); 16 GB leaves room for O(100) inits.
     resources:
-        cpus_per_task=balfrin_cpus(250_000, actual_cpus=24),
-        mem_mb=250_000,
+        cpus_per_task=balfrin_cpus(16_000, actual_cpus=4),
+        mem_mb=16_000,
         runtime="2h",
     shell:
         """
@@ -274,9 +278,10 @@ rule verification_metrics_plot:
         ),
     log:
         OUT_ROOT / "logs/verification_metrics_plot/{experiment}.log",
+    # MaxRSS 0.4-0.5 GB, ~0.4 busy cores (2026-12).
     resources:
-        cpus_per_task=balfrin_cpus(50_000, actual_cpus=16),
-        mem_mb=50_000,
+        cpus_per_task=balfrin_cpus(8_000, actual_cpus=4),
+        mem_mb=8_000,
         runtime="1h",
     params:
         label_map=",".join(
