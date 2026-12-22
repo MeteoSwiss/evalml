@@ -37,6 +37,7 @@ rule report_experiment_dashboard:
         OUT_ROOT / "logs/report_experiment_dashboard/{experiment}.log",
     localrule: True
     params:
+        snapshot_dir=config_snapshot_dir,
         sources=",".join(list(EXPERIMENT_PARTICIPANTS.keys())),
         header_text=make_header_text(),
         stratification=" ".join(
@@ -57,6 +58,7 @@ rule report_experiment_dashboard:
         + ",truth-{}:{}".format(TRUTH_HASH, config["truth"]["label"]),
     shell:
         """
+        python -m evalml.config_snapshot check "${{EVALML_CONFIG_SNAPSHOT_DIR:-{params.snapshot_dir}}}" >{log} 2>&1
         python {input.script} \
             --verif_files {input.verif} \
             --template {input.template} \
@@ -66,7 +68,7 @@ rule report_experiment_dashboard:
             --stratification {params.stratification} \
             {params.station_holdout_flag} \
             --labels "{params.label_map}" \
-            --output {output} >{log} 2>&1
+            --output {output} >>{log} 2>&1
         """
 
 
@@ -91,6 +93,7 @@ rule report_scorecard:
         scorecard_name="[^/]+",
     localrule: True
     params:
+        snapshot_dir=config_snapshot_dir,
         lead_times=lambda wc: SCORECARD_CONFIGS[wc.scorecard_name]["lead_times"],
         stratification=lambda wc: SCORECARD_CONFIGS[wc.scorecard_name]["stratification"],
         variables=lambda wc: SCORECARD_CONFIGS[wc.scorecard_name]["variables"],
@@ -104,6 +107,7 @@ rule report_scorecard:
         baseline_label=lambda wc: SCORECARD_CONFIGS[wc.scorecard_name]["baseline"],
     shell:
         """
+        python -m evalml.config_snapshot check "${{EVALML_CONFIG_SNAPSHOT_DIR:-{params.snapshot_dir}}}" >{log} 2>&1
         VAR_ARGS=()
         for v in {params.variables:q}; do
             VAR_ARGS+=(--variable "$v")
@@ -119,5 +123,5 @@ rule report_scorecard:
             --lead_times {params.lead_times:q} \
             --stratification {params.stratification:q} \
             "${{VAR_ARGS[@]}}" \
-            --output {output:q} >{log} 2>&1
+            --output {output:q} >>{log} 2>&1
         """

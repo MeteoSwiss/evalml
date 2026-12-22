@@ -247,9 +247,12 @@ rule verification_metrics_aggregation:
         cpus_per_task=balfrin_cpus(16_000, actual_cpus=4),
         mem_mb=16_000,
         runtime="2h",
+    params:
+        snapshot_dir=config_snapshot_dir,
     shell:
         """
-        uv run {input.script} {input.verif_nc} --output {output} >{log} 2>&1
+        uv run python -m evalml.config_snapshot check "${{EVALML_CONFIG_SNAPSHOT_DIR:-{params.snapshot_dir}}}" >{log} 2>&1
+        uv run {input.script} {input.verif_nc} --output {output} >>{log} 2>&1
         """
 
 
@@ -286,6 +289,7 @@ rule verification_metrics_plot:
         mem_mb=8_000,
         runtime="1h",
     params:
+        snapshot_dir=config_snapshot_dir,
         label_map=",".join(
             "{}:{}".format(
                 sid,
@@ -300,7 +304,8 @@ rule verification_metrics_plot:
         + ",truth-{}:{}".format(TRUTH_HASH, config["truth"]["label"]),
     shell:
         """
-        uv run {input.script} {input.verif} --output_dir {output} --labels "{params.label_map}" >{log} 2>&1
+        uv run python -m evalml.config_snapshot check "${{EVALML_CONFIG_SNAPSHOT_DIR:-{params.snapshot_dir}}}" >{log} 2>&1
+        uv run {input.script} {input.verif} --output_dir {output} --labels "{params.label_map}" >>{log} 2>&1
         """
 
 

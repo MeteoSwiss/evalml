@@ -115,6 +115,15 @@ class RunConfig(BaseModel):
             "' [ic=<expected_ic>]' is appended to the label. Not part of the run hash."
         ),
     )
+    trained_with_harmonise: bool | None = Field(
+        None,
+        description=(
+            "Whether the checkpoint was trained with z harmonisation (ops/vci_harmonise.py). Required for "
+            "KENDA-IC runs unless the checkpoint config records dataloader.vci.harmonise_z / "
+            "VCI_HARMONISE_Z; if both are present they must agree. When true, a training hash is "
+            "required (checkpoint metadata or train_harmonise_sha256). Not part of the run hash."
+        ),
+    )
     train_harmonise_sha256: str | None = Field(
         None,
         pattern=r"^[0-9a-f]{64}$",

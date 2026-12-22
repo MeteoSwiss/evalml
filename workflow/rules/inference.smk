@@ -456,6 +456,7 @@ rule inference_ic_check:
     params:
         expected_ic=lambda wc: str(RUN_CONFIGS[wc.run_id].get("expected_ic")),
         train_sha=lambda wc: str(RUN_CONFIGS[wc.run_id].get("train_harmonise_sha256")),
+        trained_declared=lambda wc: str(RUN_CONFIGS[wc.run_id].get("trained_with_harmonise")),
         allow_mismatch=lambda wc: bool(
             RUN_CONFIGS[wc.run_id].get("allow_harmonise_hash_mismatch", False)
         ),
@@ -476,6 +477,7 @@ rule inference_ic_check:
             check_harmonise_hash,
             derive_ic,
             find_train_harmonise_sha,
+            find_trained_with_harmonise,
         )
 
         none = lambda s: None if s == "None" else s
@@ -487,7 +489,11 @@ rule inference_ic_check:
             check_expected(result["ic"], expected)
             fh.write(f"OK: ic={result['ic']} satisfies expected_ic={expected}\n")
             with open(params.metadata) as mf:
-                embedded = find_train_harmonise_sha(json.load(mf))
+                ckpt_meta = json.load(mf)
+            embedded = find_train_harmonise_sha(ckpt_meta)
+            trained_declared = {"True": True, "False": False, "None": None}[
+                params.trained_declared
+            ]
             result.update(
                 check_harmonise_hash(
                     result["ic"],
@@ -496,6 +502,8 @@ rule inference_ic_check:
                     none(params.train_sha),
                     params.allow_mismatch,
                     none(params.mismatch_reason),
+                    find_trained_with_harmonise(ckpt_meta),
+                    trained_declared,
                 )
             )
             fh.write(f"OK: harmonise hash check: {result['harmonise_hash_check']}\n")

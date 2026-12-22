@@ -2,6 +2,7 @@
 # Please follow the best practices:
 # https://snakemake.readthedocs.io/en/stable/snakefiles/best_practices.html,
 
+import os
 import time
 
 from evalml.config import ConfigModel
@@ -85,6 +86,18 @@ def _fmt_seconds(s: float) -> str:
 onstart:
     global _T0
     _T0 = time.time()
+    # Config snapshot at submit (main process, not on dry runs): aggregation and report steps
+    # check the live config against it and fail on any mid-run edit (evalml.config_snapshot).
+    from evalml.config_snapshot import ENV_VAR, snapshot_inputs, write_snapshot
+
+    _snap_dir = (RESULTS_DIR / "provenance").resolve()
+    _snap = write_snapshot(
+        _snap_dir,
+        snapshot_inputs(CONFIG_FILE, RUN_CONFIGS, Path.cwd()),
+        dict(config),
+        Path.cwd(),
+    )
+    os.environ[ENV_VAR] = str(_snap_dir)
     when_iso = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     print()
     _hr()
@@ -102,6 +115,7 @@ onstart:
     print(_c(f"   Data dir:     {DATA_DIR}", "90"))
     print(_c(f"   Logs dir:     {LOGS_DIR}", "90"))
     print(_c(f"   Results dir:  {RESULTS_DIR}", "90"))
+    print(_c(f"   Snapshot:     {_snap}", "90"))
     _hr()
     print()
 

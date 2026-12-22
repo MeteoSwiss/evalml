@@ -28,6 +28,7 @@ runs:
       checkpoint: /store_new/mch/msopr/ml/models/stormy-plateau/inference-last.ckpt
       label: stormy-plateau (KENDA ICs)
       expected_ic: kenda-raw
+      trained_with_harmonise: false  # stormy-plateau: trained on REA-L-CH1
       steps: 0/72/6
       config: resources/inference/configs/sgm-multidataset-forecaster-kendach1-od.yaml
       extra_requirements:

@@ -14,6 +14,7 @@ runs:
       checkpoint: /store_new/mch/msopr/ml/models/stormy-plateau/inference-last.ckpt
       label: stormy-plateau (KENDA ICs, z harmonised, pp)
       expected_ic: kenda-zharm
+      trained_with_harmonise: false  # stormy-plateau: trained on REA-L-CH1
       steps: 0/12/6
       config: resources/inference/configs/sgm-multidataset-forecaster-kendach1-zharm-pp-od.yaml
       extra_requirements:

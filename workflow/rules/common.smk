@@ -35,6 +35,7 @@ RUN_HASH_EXCLUDE = {
     "expected_ic",
     "_label_config",
     "train_harmonise_sha256",
+    "trained_with_harmonise",
     "allow_harmonise_hash_mismatch",
     "harmonise_hash_mismatch_reason",
 }
@@ -726,6 +727,13 @@ def ensemble_members(run_id) -> int | None:
     """Number of members of an ensemble run, None for a deterministic run."""
     ensemble = RUN_CONFIGS[run_id].get("ensemble")
     return None if ensemble is None else ensemble["members"]
+
+
+def config_snapshot_dir(wildcards) -> str:
+    """provenance/ dir of the experiment, holding the config snapshot taken at workflow start
+    (evalml.config_snapshot). The main process also exports it as EVALML_CONFIG_SNAPSHOT_DIR."""
+    experiment = getattr(wildcards, "experiment", None) or EXPERIMENT_NAME
+    return str((OUT_ROOT / "results" / experiment / "provenance").resolve())
 
 
 def ic_check_dep(wildcards) -> list:

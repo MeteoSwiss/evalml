@@ -65,7 +65,11 @@ def test_check_expected(derived, expected, ok):
             check_expected(derived, expected)
 
 
-from evalml.ic_label import check_harmonise_hash, find_train_harmonise_sha  # noqa: E402
+from evalml.ic_label import (  # noqa: E402
+    check_harmonise_hash,
+    find_train_harmonise_sha,
+    find_trained_with_harmonise,
+)
 
 A, B = "a" * 64, "b" * 64
 
@@ -79,18 +83,60 @@ def test_find_train_sha():
 
 
 def test_hash_check():
-    assert check_harmonise_hash("kenda-zharm", A, None, None)["harmonise_hash_check"].startswith("no training hash")
-    assert check_harmonise_hash("kenda-zharm", A, A, None)["harmonise_hash_check"] == "match"
-    assert check_harmonise_hash("kenda-zharm", A, None, A)["train_harmonise_sha256_source"] == "run entry"
-    with pytest.raises(ValueError, match="!= training"):
-        check_harmonise_hash("kenda-zharm", A, B, None)
-    with pytest.raises(ValueError, match="no reason"):
-        check_harmonise_hash("kenda-zharm", A, B, None, allow_mismatch=True)
-    r = check_harmonise_hash("kenda-zharm", A, B, None, allow_mismatch=True, reason="timer lines only")
-    assert r["harmonise_hash_check"] == "MISMATCH ALLOWED: timer lines only"
-    with pytest.raises(ValueError, match="declared"):
-        check_harmonise_hash("kenda-zharm", A, A, B)
+    nt = dict(trained_declared=False)  # stormy-plateau / sp-kenda-B: trained without harmonisation
+    assert check_harmonise_hash("kenda-zharm", A, None, None, **nt)["harmonise_hash_check"].startswith(
+        "checkpoint trained without harmonisation")
+    assert check_harmonise_hash("kenda-zharm(overlay)", None, None, None, **nt)["harmonise_hash_check"].startswith(
+        "checkpoint trained without")
+    assert check_harmonise_hash("kenda-raw", None, None, None, **nt)["harmonise_hash_check"].startswith("n/a")
+    assert check_harmonise_hash("reach1", None, None, None)["harmonise_hash_check"] == "n/a"
     with pytest.raises(ValueError, match="no vci_harmonise sha256"):
-        check_harmonise_hash("kenda-zharm", None, None, None)
-    assert check_harmonise_hash("kenda-raw", None, None, None)["harmonise_hash_check"] == "n/a"
-    assert check_harmonise_hash("kenda-zharm(overlay)", None, None, None)["harmonise_hash_check"].startswith("no training")
+        check_harmonise_hash("kenda-zharm", None, None, None, **nt)
+    with pytest.raises(ValueError, match="declared"):
+        check_harmonise_hash("kenda-zharm", A, A, B, trained_declared=True)
+
+
+def test_kenda_run_must_declare_trained_with_harmonise():
+    for derived in ("kenda-zharm", "kenda-raw", "kenda-zharm(overlay)"):
+        with pytest.raises(ValueError, match="declare trained_with_harmonise"):
+            check_harmonise_hash(derived, A, None, None)
+    # read from the checkpoint config instead of the run entry
+    r = check_harmonise_hash("kenda-zharm", A, A, None, trained_embedded=True)
+    assert r["trained_with_harmonise_source"] == "checkpoint config" and r["harmonise_hash_check"] == "match"
+    with pytest.raises(ValueError, match="contradicts"):
+        check_harmonise_hash("kenda-zharm", A, A, None, trained_embedded=True, trained_declared=False)
+
+
+def test_trained_with_harmonise_no_hash_fails():
+    for kw in (dict(trained_declared=True), dict(trained_embedded=True)):
+        with pytest.raises(ValueError, match="no training hash"):
+            check_harmonise_hash("kenda-zharm", A, None, None, **kw)
+        with pytest.raises(ValueError, match="no training hash"):
+            check_harmonise_hash("kenda-raw", None, None, None, **kw)
+
+
+def test_trained_with_harmonise_matching_hash_passes():
+    r = check_harmonise_hash("kenda-zharm", A, A, None, trained_declared=True)
+    assert r["harmonise_hash_check"] == "match" and r["train_harmonise_sha256_source"] == "checkpoint metadata"
+    r = check_harmonise_hash("kenda-zharm", A, None, A, trained_declared=True)
+    assert r["harmonise_hash_check"] == "match" and r["train_harmonise_sha256_source"] == "run entry"
+
+
+def test_trained_with_harmonise_mismatch():
+    with pytest.raises(ValueError, match="!= training"):
+        check_harmonise_hash("kenda-zharm", A, B, None, trained_declared=True)
+    with pytest.raises(ValueError, match="!= training"):
+        check_harmonise_hash("kenda-zharm", A, None, B, trained_embedded=True)
+    with pytest.raises(ValueError, match="no reason"):
+        check_harmonise_hash("kenda-zharm", A, B, None, True, None, trained_declared=True)
+    r = check_harmonise_hash("kenda-zharm", A, B, None, True, "timer lines only", trained_declared=True)
+    assert r["harmonise_hash_check"] == "MISMATCH ALLOWED: timer lines only"
+
+
+def test_find_trained_with_harmonise():
+    assert find_trained_with_harmonise({"config": {"dataloader": {"vci": {"harmonise_z": True}}}}) is True
+    assert find_trained_with_harmonise({"env": {"VCI_HARMONISE_Z": "1"}}) is True
+    assert find_trained_with_harmonise({"env": {"VCI_HARMONISE_Z": "false"}}) is False
+    assert find_trained_with_harmonise({"config": {"dataloader": {}}}) is None
+    with pytest.raises(ValueError):
+        find_trained_with_harmonise({"a": {"harmonise_z": True}, "b": {"VCI_HARMONISE_Z": "0"}})
