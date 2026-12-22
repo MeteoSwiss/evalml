@@ -1,0 +1,92 @@
+# yaml-language-server: $schema=../workflow/tools/config.schema.json
+description: |
+  improve_varda-crps task 5: is the KENDA-IC +30 h gap real? stormy-plateau with
+  REA-L-CH1 + IFS-od ICs vs KENDA-CH1 + IFS-od ICs on 10 JFM-2025 inits, 5 seeded
+  members, verified against the KENDA-CH1 analysis (same setup as E2E-2).
+
+config_label: e2e-ic-sensitivity
+
+dates:
+  - 2025-01-03T00:00
+  - 2025-01-11T12:00
+  - 2025-01-20T00:00
+  - 2025-01-28T12:00
+  - 2025-02-06T00:00
+  - 2025-02-14T12:00
+  - 2025-02-23T00:00
+  - 2025-03-03T12:00
+  - 2025-03-12T00:00
+  - 2025-03-20T12:00
+
+runs:
+  - forecaster:
+      checkpoint: /store_new/mch/msopr/ml/models/stormy-plateau/inference-last.ckpt
+      label: stormy-plateau (E2E)
+      steps: 0/72/6
+      config: resources/inference/configs/sgm-multidataset-forecaster-realch1-od.yaml
+      extra_requirements:
+        - anemoi-inference==0.11.1
+      ensemble:
+        members: 5
+        seed: 0
+      output_variables: [2t, 2d, 10u, 10v, sp, msl, tp, z]
+  - forecaster:
+      checkpoint: /store_new/mch/msopr/ml/models/stormy-plateau/inference-last.ckpt
+      label: stormy-plateau (KENDA ICs)
+      steps: 0/72/6
+      config: resources/inference/configs/sgm-multidataset-forecaster-kendach1-od.yaml
+      extra_requirements:
+        - anemoi-inference==0.11.1
+      ensemble:
+        members: 5
+        seed: 0
+      output_variables: [2t, 2d, 10u, 10v, sp, msl, tp, z]
+
+truth:
+  label: KENDA-CH1
+  root: /store_new/mch/msopr/ml/datasets/mch-ich1-1km-2024-2025-1h-pl13-v1.0.zarr
+
+experiment:
+  params:
+    - SP_10M
+    - U_10M
+    - V_10M
+    - T_2M
+    - TD_2M
+    - PMSL
+    - TOT_PREC6
+  stratification:
+    regions:
+      - icon
+      - alpennordhang
+      - alpensuedseite
+    root: /store_new/mch/msopr/ml/regions/Prognoseregionen_LV95_20220517
+  thresholds:
+    SP_10M:
+      gt: [10.0, 15.0]
+    TOT_PREC6:
+      gt: [10, 20]
+  dashboard:
+    stratification:
+      - region
+      - init_hour
+  spectra:
+    enabled: false
+  scoremaps:
+    enabled: false
+
+locations:
+  output_root: output/
+
+profile:
+  executor: slurm
+  global_resources:
+    gpus: 4
+  default_resources:
+    slurm_partition: "postproc"
+    cpus_per_task: 1
+    mem_mb_per_cpu: 1800
+    runtime: "1h"
+    gpus: 0
+    slurm_account: s83
+  jobs: 8
