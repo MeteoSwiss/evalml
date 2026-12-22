@@ -1,0 +1,5 @@
+input config: {'test': {'use_original_paths': True}}
+entry point resolves test-zharm -> vci_anemoi_inference.inputs.TestZHarmInput
+prognostics input class: anemoi.inference.inputs.dataset.TestInput is stock TestInput: True
+all z_<level> on LAM equal the RAW KENDA zarr (both steps): True
+[vci-zharm] lines logged: 0

@@ -12,9 +12,9 @@ def read(f):
 R = '/scratch/mch/cosuna/varda-crps-improve/eval/output/data/runs'
 smoke = sys.argv[1]
 for step in (0, 6, 12):
-    s = read(glob.glob(f'{R}/{smoke}/202503031200/grib/001/*_{step:03d}.grib')[0])
+    s = read(glob.glob(f'{R}/{smoke}/202503031200/grib/001/*_{step}.grib')[0])
     for ref in ('forecaster-stormy-plateau-0953/8e9e', 'forecaster-stormy-plateau-0953/364c'):
-        r = read(glob.glob(f'{R}/{ref}/202503031200/grib/001/*_{step:03d}.grib')[0])
+        r = read(glob.glob(f'{R}/{ref}/202503031200/grib/001/*_{step}.grib')[0])
         common = sorted(set(s) & set(r))
         d = {k[0]: float(np.max(np.abs(s[k] - r[k]))) for k in common}
         same = all(np.array_equal(s[k], r[k]) for k in common)
