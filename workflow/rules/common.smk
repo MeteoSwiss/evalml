@@ -27,7 +27,14 @@ ENV_HASH_FIELDS = {
     "disable_local_eccodes_definitions",
 }
 # Fields excluded from ALL hashing (display/resource metadata only).
-RUN_HASH_EXCLUDE = {"label", "inference_resources", "_is_candidate", "model_type"}
+RUN_HASH_EXCLUDE = {
+    "label",
+    "inference_resources",
+    "_is_candidate",
+    "model_type",
+    "expected_ic",
+    "_label_config",
+}
 # Fields excluded from baseline hashing (display metadata only).
 BASELINE_HASH_EXCLUDE = {"label"}
 TRUTH_HASH_EXCLUDE = {"label"}
@@ -272,6 +279,12 @@ def collect_all_runs() -> dict:
                 run_cfg["_is_candidate"] = True
                 run_cfg["label"] = runs[run_id].get("label")
             runs[run_id] = run_cfg
+    # IC guard (evalml.ic_label): show the asserted IC convention in every label.
+    for run_cfg in runs.values():
+        ic = run_cfg.get("expected_ic")
+        if ic and run_cfg.get("label") and f"[ic={ic}]" not in run_cfg["label"]:
+            run_cfg["_label_config"] = run_cfg["label"]  # as written, for reference lookups
+            run_cfg["label"] = f"{run_cfg['label']} [ic={ic}]"
     return runs
 
 
@@ -322,7 +335,10 @@ def resolve_reference_id(label: str) -> str:
         if cfg.get("label") == label:
             return baseline_id
     for run_id, cfg in RUN_CONFIGS.items():
-        if cfg.get("_is_candidate", False) and cfg.get("label") == label:
+        if cfg.get("_is_candidate", False) and label in (
+            cfg.get("label"),
+            cfg.get("_label_config"),
+        ):
             return run_id
     available = [cfg.get("label") for cfg in BASELINE_CONFIGS.values()] + [
         cfg.get("label")
@@ -707,6 +723,13 @@ def ensemble_members(run_id) -> int | None:
     """Number of members of an ensemble run, None for a deterministic run."""
     ensemble = RUN_CONFIGS[run_id].get("ensemble")
     return None if ensemble is None else ensemble["members"]
+
+
+def ic_check_dep(wildcards) -> list:
+    """IC guard file (rule inference_ic_check) of a forecaster run; none for other runs."""
+    if RUN_CONFIGS.get(wildcards.run_id, {}).get("model_type") != "forecaster":
+        return []
+    return [OUT_ROOT / f"data/runs/{wildcards.run_id}/{wildcards.init_time}/ic_label.json"]
 
 
 def members_flag(wildcards):

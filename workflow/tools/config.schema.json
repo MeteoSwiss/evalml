@@ -513,6 +513,24 @@
           "description": "The label for the run that will be used in experiment results such as reports and figures.",
           "title": "Label"
         },
+        "expected_ic": {
+          "anyOf": [
+            {
+              "enum": [
+                "kenda-zharm",
+                "kenda-raw",
+                "reach1"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Initial-condition convention this run must use. The workflow derives the IC label from the resolved inference config and the inference logs (evalml.ic_label) and fails before verification if it does not match. Required for runs with KENDA-CH1 ICs. When set, ' [ic=<expected_ic>]' is appended to the label. Not part of the run hash.",
+          "title": "Expected Ic"
+        },
         "steps": {
           "description": "Forecast lead times in hours, formatted as 'start/end/step'. The range includes the start lead time and continues with the given step until reaching or exceeding the end lead time. Example: '0/120/6' for lead times every 6 hours up to 120 h, or '0/33/6' up to 30 h.",
           "title": "Steps",
@@ -1167,6 +1185,24 @@
           "default": null,
           "description": "The label for the run that will be used in experiment results such as reports and figures.",
           "title": "Label"
+        },
+        "expected_ic": {
+          "anyOf": [
+            {
+              "enum": [
+                "kenda-zharm",
+                "kenda-raw",
+                "reach1"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Initial-condition convention this run must use. The workflow derives the IC label from the resolved inference config and the inference logs (evalml.ic_label) and fails before verification if it does not match. Required for runs with KENDA-CH1 ICs. When set, ' [ic=<expected_ic>]' is appended to the label. Not part of the run hash.",
+          "title": "Expected Ic"
         },
         "steps": {
           "description": "Forecast lead times in hours, formatted as 'start/end/step'. The range includes the start lead time and continues with the given step until reaching or exceeding the end lead time. Example: '0/120/6' for lead times every 6 hours up to 120 h, or '0/33/6' up to 30 h.",

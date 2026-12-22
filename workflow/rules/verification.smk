@@ -58,6 +58,7 @@ rule verification_valid_mask:
         "src/data_input/__init__.py",
         script="workflow/scripts/verification_valid_mask.py",
         inference_okfile=rules.inference_execute.output.okfile,
+        ic_check=ic_check_dep,
         truth_dep=truth_file_dep,
     output:
         OUT_ROOT / f"data/runs/{{run_id}}/{{init_time}}/valid_mask_{VALID_MASK_HASH}.nc",
@@ -161,6 +162,7 @@ rule verification_metrics:
         "src/data_input/__init__.py",
         script="workflow/scripts/verification_metrics.py",
         inference_okfile=rules.inference_execute.output.okfile,
+        ic_check=ic_check_dep,
         truth_dep=truth_file_dep,
         holdout=holdout_dep,
         valid_masks=participant_valid_mask_files,

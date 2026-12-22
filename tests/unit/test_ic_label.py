@@ -1,0 +1,65 @@
+from pathlib import Path
+
+import pytest
+import yaml
+
+from evalml.ic_label import check_expected, derive_ic
+
+
+def _run(tmp_path: Path, input_cfg, regional: str, zharm_lines: int, members: int = 2):
+    init = tmp_path / "run" / "202501030000"
+    logs = tmp_path / "logs" / "run-202501030000"
+    (init / "resources").mkdir(parents=True)
+    logs.mkdir(parents=True)
+    patch = {"config": {"dataloader": {"test": {"datasets": {"data": {"dataset_config": {
+        "dataset": {"cutout": [{"dataset": regional}, {"dataset": "/x/aifs-od.zarr"}]}}}}}}}}
+    (init / "resources" / "patch.yaml").write_text(yaml.safe_dump(patch))
+    for m in range(1, members + 1):
+        (init / f"config_{m:03d}.yaml").write_text(
+            yaml.safe_dump({"input": input_cfg, "patch_metadata": "resources/patch.yaml"}))
+        line = ("INFO [vci-zharm] prognostics state date=2025-01-03: harmonised 12 z levels (surface z from "
+                "dataset) ... sha256=" + "a" * 64 + "\n")
+        (logs / f"{m:03d}.log").write_text("start\n" + line * zharm_lines)
+    return init, logs
+
+
+KENDA = "/store/mch-ich1-1km-2024-2025-1h-pl13-ifsnames-v1.0.zarr"
+REAL = "/store/mch-realch1-fdb-1km-2005-2025-1h-pl13-ifsnames-v1.0.zarr"
+OVERLAY = "/scratch/eval/data/kenda-ich1-zharm-task5.zarr"
+
+
+@pytest.mark.parametrize("input_cfg,regional,lines,label", [
+    ({"test-zharm": {"use_original_paths": True, "vci_harmonise_path": "/ops/vci_harmonise.py"}}, KENDA, 1, "kenda-zharm"),
+    ({"test": {"use_original_paths": True}}, KENDA, 0, "kenda-raw"),
+    ({"test": {"use_original_paths": True}}, REAL, 0, "reach1"),
+    ({"test": {"use_original_paths": True}}, OVERLAY, 0, "kenda-zharm(overlay)"),
+])
+def test_derive(tmp_path, input_cfg, regional, lines, label):
+    r = derive_ic(*_run(tmp_path, input_cfg, regional, lines))
+    assert r["ic"] == label
+    if label == "kenda-zharm":
+        assert r["vci_harmonise_sha256"] == "a" * 64
+
+
+def test_zharm_without_log_line_fails(tmp_path):
+    with pytest.raises(ValueError, match="no \\[vci-zharm\\]"):
+        derive_ic(*_run(tmp_path, {"test-zharm": {}}, KENDA, 0))
+
+
+def test_raw_with_log_line_fails(tmp_path):
+    with pytest.raises(ValueError, match="harmonisation lines found"):
+        derive_ic(*_run(tmp_path, {"test": {}}, KENDA, 1))
+
+
+@pytest.mark.parametrize("derived,expected,ok", [
+    ("kenda-zharm", "kenda-zharm", True), ("kenda-zharm(overlay)", "kenda-zharm", True),
+    ("kenda-raw", "kenda-raw", True), ("reach1", "reach1", True), ("reach1", None, True),
+    ("kenda-raw", "kenda-zharm", False), ("kenda-zharm", "kenda-raw", False),
+    ("kenda-raw", None, False), ("kenda-zharm", None, False), ("unknown", None, False),
+])
+def test_check_expected(derived, expected, ok):
+    if ok:
+        check_expected(derived, expected)
+    else:
+        with pytest.raises(ValueError):
+            check_expected(derived, expected)

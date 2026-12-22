@@ -1,0 +1,109 @@
+"""Initial-condition (IC) label of a forecaster run, derived from what the run actually used.
+
+improve_varda-crps guard (reviewer-1): the `ic=` label in tables, dashboards and provenance is never
+taken from a separate setting. It is derived per (run, init) from
+  1. the resolved anemoi-inference config of every member (`config_NNN.yaml` in the run's init
+     directory): input type and, for the plain `test` input, the regional (first) dataset of the
+     cutout in the metadata patch it points to;
+  2. the members' inference logs: `test-zharm` must have logged at least one
+     `[vci-zharm] prognostics state ... harmonised` line per member, every other input none;
+and asserted against the run entry's declared `expected_ic`.
+
+Labels: `kenda-zharm` (test-zharm input: read-time harmonisation via ops/vci_harmonise.py),
+`kenda-zharm(overlay)` (plain test input on the task-5 harmonised overlay zarr), `kenda-raw`
+(plain test input on the KENDA-CH1 zarr), `reach1` (REA-L-CH1 ICs). `kenda-zharm(overlay)`
+satisfies `expected_ic: kenda-zharm`.
+"""
+from __future__ import annotations
+
+import re
+from pathlib import Path
+
+import yaml
+
+ZHARM_LINE = re.compile(r"\[vci-zharm\] prognostics state .*harmonised \d+ z levels")
+EXPECTED = ("kenda-zharm", "kenda-raw", "reach1")
+
+
+def _regional_dataset(patch: dict) -> str | None:
+    try:
+        cutout = patch["config"]["dataloader"]["test"]["datasets"]["data"]["dataset_config"]["dataset"]["cutout"]
+        return str(cutout[0]["dataset"])
+    except (KeyError, IndexError, TypeError):
+        return None
+
+
+def _label_from_config(cfg: dict, init_dir: Path) -> tuple[str, dict]:
+    inp = cfg.get("input")
+    key = next(iter(inp)) if isinstance(inp, dict) and len(inp) == 1 else inp
+    ev = {"input": key}
+    patch_path = cfg.get("patch_metadata")
+    regional = None
+    if isinstance(patch_path, str):
+        p = Path(patch_path)
+        p = p if p.is_absolute() else init_dir / p
+        ev["patch_metadata"] = str(p)
+        if p.is_file():
+            regional = _regional_dataset(yaml.safe_load(p.read_text()))
+    ev["regional_dataset"] = regional
+    if key == "test-zharm":
+        ev["vci_harmonise_path"] = (inp.get(key) or {}).get("vci_harmonise_path")
+        return "kenda-zharm", ev
+    if key == "test" and regional:
+        name = Path(regional).name
+        if "zharm" in name and "ich1" in name:
+            return "kenda-zharm(overlay)", ev
+        if name.startswith("mch-ich1-"):
+            return "kenda-raw", ev
+        if name.startswith("mch-realch1-"):
+            return "reach1", ev
+    return "unknown", ev
+
+
+def derive_ic(init_dir: Path, log_dir: Path) -> dict:
+    """Derive the IC label of one (run, init) and cross-check it with the inference logs.
+    Raises ValueError if members disagree or the log evidence contradicts the label."""
+    init_dir, log_dir = Path(init_dir), Path(log_dir)
+    cfgs = sorted(init_dir.glob("config_*.yaml")) or sorted(init_dir.glob("config.yaml"))
+    if not cfgs:
+        raise ValueError(f"no resolved inference config in {init_dir}")
+    labels, evidence = set(), {}
+    for c in cfgs:
+        lab, ev = _label_from_config(yaml.safe_load(c.read_text()), init_dir)
+        labels.add(lab)
+        evidence[c.name] = ev
+    if len(labels) != 1:
+        raise ValueError(f"members disagree on the IC: {sorted(labels)} in {init_dir}")
+    label = labels.pop()
+    logs = sorted(log_dir.glob("[0-9][0-9][0-9].log"))
+    if not logs:
+        raise ValueError(f"no member inference logs in {log_dir}")
+    counts = {lg.name: sum(1 for line in lg.read_text(errors="replace").splitlines() if ZHARM_LINE.search(line))
+              for lg in logs}
+    if label == "kenda-zharm" and min(counts.values()) < 1:
+        raise ValueError(f"input test-zharm but no [vci-zharm] harmonisation line in {[k for k, v in counts.items() if v < 1]}")
+    if label != "kenda-zharm" and max(counts.values()) > 0:
+        raise ValueError(f"label {label} but [vci-zharm] harmonisation lines found: {counts}")
+    sha = None
+    if label == "kenda-zharm":
+        for lg in logs:
+            m = re.search(r"\[vci-zharm\] prognostics state .*sha256=([0-9a-f]{64})", lg.read_text(errors="replace"))
+            if m:
+                sha = m.group(1)
+                break
+    return {"ic": label, "members": len(cfgs), "zharm_log_lines": counts, "vci_harmonise_sha256": sha,
+            "evidence": evidence}
+
+
+def check_expected(derived: str, expected: str | None) -> None:
+    """Raise if the derived label does not satisfy the declared expectation.
+    A KENDA-IC run (any `kenda-*` label) must declare `expected_ic`."""
+    if expected is None:
+        if derived.startswith("kenda") or derived == "unknown":
+            raise ValueError(f"derived ic={derived} but the run entry declares no expected_ic")
+        return
+    if expected not in EXPECTED:
+        raise ValueError(f"expected_ic={expected!r} is not one of {EXPECTED}")
+    base = derived.split("(")[0]
+    if base != expected:
+        raise ValueError(f"IC mismatch: run entry expects ic={expected}, run used ic={derived}")

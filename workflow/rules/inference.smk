@@ -438,3 +438,37 @@ rule inference_execute:
         touch {output.okfile}
         """
 # fmt: on
+
+
+# improve_varda-crps IC guard: derive the initial-condition label from the resolved inference
+# configs and logs actually used (evalml.ic_label), assert it against the run entry's
+# `expected_ic`, and record it. Verification of a forecaster run depends on this file, so a
+# mismatch (or a KENDA-IC run without `expected_ic`) stops the workflow before any scoring.
+rule inference_ic_check:
+    input:
+        "src/evalml/ic_label.py",
+        okfile=rules.inference_execute.output.okfile,
+    output:
+        OUT_ROOT / "data/runs/{run_id}/{init_time}/ic_label.json",
+    log:
+        OUT_ROOT / "logs/inference_ic_check/{run_id}-{init_time}.log",
+    localrule: True
+    params:
+        expected_ic=lambda wc: str(RUN_CONFIGS[wc.run_id].get("expected_ic")),
+        init_dir=lambda wc: (OUT_ROOT / f"data/runs/{wc.run_id}/{wc.init_time}").resolve(),
+        log_dir=lambda wc: (
+            OUT_ROOT / f"logs/inference_execute/{wc.run_id}-{wc.init_time}"
+        ).resolve(),
+    run:
+        import json
+        from evalml.ic_label import check_expected, derive_ic
+
+        expected = None if params.expected_ic == "None" else params.expected_ic
+        with open(log[0], "w") as fh:
+            result = derive_ic(params.init_dir, params.log_dir)
+            result["expected_ic"] = expected
+            fh.write(json.dumps(result, indent=1, default=str) + "\n")
+            check_expected(result["ic"], expected)
+            fh.write(f"OK: ic={result['ic']} satisfies expected_ic={expected}\n")
+        with open(output[0], "w") as fh:
+            json.dump(result, fh, indent=1, default=str)

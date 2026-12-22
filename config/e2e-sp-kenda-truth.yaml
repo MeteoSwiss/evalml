@@ -15,6 +15,7 @@ runs:
   - forecaster:
       checkpoint: /store_new/mch/msopr/ml/models/stormy-plateau/inference-last.ckpt
       label: stormy-plateau (E2E)
+      expected_ic: reach1
       steps: 0/72/6
       config: resources/inference/configs/sgm-multidataset-forecaster-realch1-od.yaml
       extra_requirements:
@@ -26,6 +27,7 @@ runs:
   - forecaster:
       checkpoint: /store_new/mch/msopr/ml/models/stormy-plateau/inference-last.ckpt
       label: stormy-plateau (KENDA ICs)
+      expected_ic: kenda-raw
       steps: 0/72/6
       config: resources/inference/configs/sgm-multidataset-forecaster-kendach1-od.yaml
       extra_requirements:

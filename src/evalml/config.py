@@ -106,6 +106,15 @@ class RunConfig(BaseModel):
         None,
         description="The label for the run that will be used in experiment results such as reports and figures.",
     )
+    expected_ic: Literal["kenda-zharm", "kenda-raw", "reach1"] | None = Field(
+        None,
+        description=(
+            "Initial-condition convention this run must use. The workflow derives the IC label from the "
+            "resolved inference config and the inference logs (evalml.ic_label) and fails before "
+            "verification if it does not match. Required for runs with KENDA-CH1 ICs. When set, "
+            "' [ic=<expected_ic>]' is appended to the label. Not part of the run hash."
+        ),
+    )
     steps: str = Field(
         ...,
         description=(
