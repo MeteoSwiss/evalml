@@ -102,6 +102,13 @@ onstart:
     # dataset pins checked at load (common.smk); record the live fingerprints with the snapshot
     with open(_snap_dir / "datasets.json", "w") as _f:
         json.dump(DATASET_PINS_REPORT, _f, indent=1, default=str)
+    # guarded submission (evalml.submit_guard): keep its dry-run check with the snapshot, or say there was none
+    _sc = os.environ.get("EVALML_SUBMIT_CHECK")
+    (_snap_dir / "submit_check.txt").write_text(
+        Path(_sc).read_text()
+        if _sc and Path(_sc).is_file()
+        else "NOT submitted through evalml.submit_guard (no EVALML_SUBMIT_CHECK)\n"
+    )
     when_iso = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     print()
     _hr()

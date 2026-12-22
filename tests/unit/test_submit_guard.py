@@ -1,0 +1,171 @@
+"""Unit tests for evalml.submit_guard (board 1065): mocked dry-run output, no Slurm, no snakemake."""
+
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from evalml.submit_guard import EXIT_REFUSED, main, parse_dryrun
+
+RUN = "forecaster-stormy-plateau-2a79/94dc"
+
+
+def _block(rule, jobid, wildcards="", resources="tmpdir=<TBD>", output="x"):
+    w = f"    wildcards: {wildcards}\n" if wildcards else ""
+    return (f"[Wed Dec 23 00:06:25 2026]\nrule {rule}:\n    input: a\n    output: {output}\n    jobid: {jobid}\n"
+            f"    reason: Missing output files: x\n{w}    resources: {resources}\n")
+
+
+def _exec(jobid, init, gpus=2, run=RUN):
+    return _block("inference_execute", jobid, f"run_id={run}, init_time={init}",
+                  f"tmpdir=<TBD>, slurm_partition=short-shared, gres=gpu:{gpus}, ntasks=1, gpus={gpus}")
+
+
+def _stats(counts):
+    rows = "".join(f"{r:<30}{n:>5}\n" for r, n in counts.items())
+    return f"Job stats:\njob                       count\n------------------------  -------\n{rows}total {sum(counts.values())}\n"
+
+
+def _plan(execs, extra_blocks=(), extra_counts=None):
+    """A dry-run text with an experiment_config job, the given inference_execute inits and more."""
+    blocks = [_block("experiment_config", 1, output="output/results/20261223_x_ab12/config.yaml")]
+    blocks += [_exec(10 + i, init) for i, init in enumerate(execs)]
+    blocks += list(extra_blocks)
+    counts = {"experiment_config": 1}
+    if execs:
+        counts["inference_execute"] = len(execs)
+    counts.update(extra_counts or {})
+    s = _stats(counts)
+    return "Building DAG of jobs...\n" + s + "".join(blocks) + s + "This was a dry-run (flag -n).\n"
+
+
+class FakeRun:
+    def __init__(self, dry_text, rc=0):
+        self.dry_text, self.rc, self.calls = dry_text, rc, []
+
+    def __call__(self, cmd, **kw):
+        self.calls.append(cmd)
+        if "--dry-run" in cmd:
+            return SimpleNamespace(returncode=self.rc, stdout=self.dry_text, stderr="")
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    @property
+    def submitted(self):
+        return [c for c in self.calls if "--dry-run" not in c]
+
+
+def _build(configfile, target, cores, extra):
+    return ["snakemake", "--configfile", str(configfile), "--cores", str(cores), target] + list(extra)
+
+
+@pytest.fixture(autouse=True)
+def _cwd(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+
+
+def _main(args, dry_text):
+    fr = FakeRun(dry_text)
+    i = args.index("--") if "--" in args else len(args)
+    rc = main(args[:i] + ["cfg.yaml"] + args[i:], run=fr, build=_build)
+    return rc, fr
+
+
+def test_count_match_submits_and_writes_check(tmp_path):
+    rc, fr = _main(["--expect-inference", "2"], _plan(["202503031200", "202503201200"]))
+    assert rc == 0 and len(fr.submitted) == 1 and "--dry-run" not in fr.submitted[0]
+    txt = (tmp_path / "output/results/20261223_x_ab12/provenance/submit_check.txt").read_text()
+    assert "inference jobs planned: 2" in txt and "MATCH: submitting" in txt
+    assert f"inference_execute  forecaster-stormy-plateau-2a79  {RUN}:202503031200" in txt
+    assert list((tmp_path / "output/provenance/submit_checks").glob("*_cfg.txt"))
+
+
+def test_extra_inference_job_refuses():
+    rc, fr = _main(["--expect-inference", "1"], _plan(["202503031200", "202503201200"]))
+    assert rc == EXIT_REFUSED and fr.submitted == []
+
+
+def test_missing_inference_job_refuses():
+    rc, fr = _main(["--expect-inference", "3"], _plan(["202503031200", "202503201200"]))
+    assert rc == EXIT_REFUSED and fr.submitted == []
+
+
+def test_zero_with_unplanned_inference_refuses():
+    rc, fr = _main(["--expect-inference", "0"], _plan(["202503031200"]))
+    assert rc == EXIT_REFUSED and fr.submitted == []
+
+
+def test_zero_scoring_only_submits():
+    plan = _plan([], [_block("inference_ic_check", 20, f"run_id={RUN}, init_time=202503031200")],
+                 {"inference_ic_check": 1})
+    rc, fr = _main(["--expect-inference", "0"], plan)
+    assert rc == 0 and len(fr.submitted) == 1
+
+
+def test_missing_expect_flag_refuses():
+    rc, fr = _main([], _plan([]))
+    assert rc == EXIT_REFUSED and fr.calls == []  # not even the dry-run
+
+
+def test_both_expect_flags_refuse():
+    rc, fr = _main(["--expect-inference", "1", "--expect-inits", f"{RUN}:202503031200"], _plan(["202503031200"]))
+    assert rc == EXIT_REFUSED and fr.calls == []
+
+
+def test_expect_inits_match_and_formats(tmp_path):
+    f = tmp_path / "ids.txt"
+    f.write_text(f"# planned\n{RUN}:2025-03-03T12:00\n{RUN}:202503201200  # second\n")
+    rc, fr = _main(["--expect-inits", f"@{f}"], _plan(["202503031200", "202503201200"]))
+    assert rc == 0 and len(fr.submitted) == 1
+
+
+def test_expect_inits_wrong_init_refuses():
+    rc, fr = _main(["--expect-inits", f"{RUN}:202503031200,{RUN}:202503121200"],
+                   _plan(["202503031200", "202503201200"]))
+    assert rc == EXIT_REFUSED and fr.submitted == []
+
+
+def test_expect_inits_wrong_run_refuses():
+    rc, fr = _main(["--expect-inits", "forecaster-other-1234/94dc:202503031200"], _plan(["202503031200"]))
+    assert rc == EXIT_REFUSED and fr.submitted == []
+
+
+def test_other_gpu_inference_rule_counts():
+    gpu_block = _block("inference_forecaster_gpu", 30, f"run_id={RUN}, init_time=202503121200", "gres=gpu:1, gpus=1")
+    plan = _plan(["202503031200"], [gpu_block], {"inference_forecaster_gpu": 1})
+    assert _main(["--expect-inference", "1"], plan)[0] == EXIT_REFUSED
+    assert _main(["--expect-inference", "2"], plan)[0] == 0
+
+
+def test_cpu_inference_rules_do_not_count():
+    blocks = [_block("inference_prepare_forecaster", 40, f"run_id={RUN}, init_time=202503031200"),
+              _block("inference_venv_check", 41, "env_id=forecaster-stormy-plateau-2a79")]
+    plan = _plan([], blocks, {"inference_prepare_forecaster": 1, "inference_venv_check": 1})
+    assert _main(["--expect-inference", "0"], plan)[0] == 0
+
+
+def test_parse_disagreeing_with_job_stats_refuses():
+    plan = _plan(["202503031200"]).replace("inference_execute                 1", "inference_execute                 2", 1)
+    rc, fr = _main(["--expect-inference", "1"], plan)
+    assert rc == EXIT_REFUSED and fr.submitted == []
+
+
+def test_failed_dry_run_refuses():
+    fr = FakeRun("Error: boom", rc=1)
+    assert main(["--expect-inference", "0", "cfg.yaml"], run=fr, build=_build) == EXIT_REFUSED
+    assert fr.submitted == []
+
+
+def test_dry_run_flag_in_extra_args_refuses():
+    rc, fr = _main(["--expect-inference", "0", "--", "-n"], _plan([]))
+    assert rc == EXIT_REFUSED
+
+
+def test_same_args_used_for_dry_run_and_submit():
+    rc, fr = _main(["--expect-inference", "1", "--cores", "8", "--", "--rerun-triggers", "mtime"], _plan(["202503031200"]))
+    dry, real = fr.calls
+    assert rc == 0 and dry == real + ["--dry-run"] and real[-2:] == ["--rerun-triggers", "mtime"]
+
+
+def test_parse_dedupes_repeated_plan():
+    jobs, stats = parse_dryrun(_plan(["202503031200"]) * 1)
+    assert stats["inference_execute"] == 1 and sum(j["rule"] == "inference_execute" for j in jobs) == 1

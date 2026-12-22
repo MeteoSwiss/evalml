@@ -1,0 +1,243 @@
+"""Fail-closed submit wrapper (board 1065): no evalml submission may start an inference job that was
+not planned.
+
+    python -m evalml.submit_guard (--expect-inference N | --expect-inits IDS|@FILE)
+        [--target experiment_all] [--cores 4] [--force-label TEXT] CONFIGFILE [-- EXTRA_SNAKEMAKE_ARGS ...]
+
+1. Builds the same snakemake command as `evalml experiment` (profile, --configfile, --cores,
+   --latency-wait, target, extra args) and runs it first with --dry-run (job details on).
+2. Parses every job block of the dry-run; the inference jobs are `inference_execute` and any other
+   `inference_*` job that asks for a GPU (gres=gpu / gpus >= 1). Prints them as `rule  env  init`.
+   The parse is cross-checked against snakemake's own "Job stats" table; any disagreement refuses.
+3. Refuses (exit 3, nothing submitted) unless the set matches the expectation exactly: the count for
+   --expect-inference (0 is valid: scoring-only reruns), or the id set for --expect-inits, ids written
+   `<run_id>:<init_time>` (e.g. forecaster-stormy-plateau-2a79/94dc:202503031200; init as YYYYmmddHHMM,
+   `2025-03-03T12:00` is accepted), comma separated or one per line in @FILE (# comments allowed).
+4. Writes the job list and the expectation to <results>/provenance/submit_check.txt (and a copy under
+   <output_root>/provenance/submit_checks/), then, only on a match, runs the real command with the same
+   arguments; the workflow's onstart copies the check (EVALML_SUBMIT_CHECK) into its config snapshot.
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import re
+import shlex
+import subprocess
+import sys
+from datetime import datetime
+from pathlib import Path
+
+EXIT_REFUSED = 3
+ALWAYS_INFERENCE = {"inference_execute"}
+
+JOB_HEAD = re.compile(r"^(?:local)?(?:rule|checkpoint) (?P<rule>[\w-]+):\s*$")
+STATS_ROW = re.compile(r"^(?P<rule>[\w-]+)\s+(?P<n>\d+)\s*$")
+
+
+def parse_dryrun(text: str) -> tuple[list[dict], dict[str, int]]:
+    """Job blocks (rule, jobid, wildcards, resources, output) and the Job stats table of a dry-run.
+    Snakemake prints the plan twice in some versions: blocks are deduplicated by jobid, the stats
+    table must be identical wherever it appears."""
+    jobs: dict[str, dict] = {}
+    cur = None
+    stats_tables: list[dict] = []
+    stats = None
+    for line in text.splitlines():
+        m = JOB_HEAD.match(line)
+        if m:
+            cur = {"rule": m.group("rule"), "wildcards": {}, "resources": {}, "output": ""}
+            stats = None
+            continue
+        if line.startswith("Job stats"):
+            stats = {}
+            stats_tables.append(stats)
+            cur = None
+            continue
+        if stats is not None:
+            r = STATS_ROW.match(line.strip())
+            if r and r.group("rule") != "total":
+                stats[r.group("rule")] = int(r.group("n"))
+            elif line.strip().startswith("total"):
+                stats = None
+            continue
+        if cur is None or not line.startswith("    "):
+            if cur is not None and line.strip() and not line.startswith(" "):
+                cur = None
+            continue
+        key, _, val = line.strip().partition(": ")
+        if key == "jobid":
+            cur["jobid"] = val.strip()
+            jobs.setdefault(cur["jobid"], cur)
+        elif key in ("wildcards", "resources"):
+            cur[key] = dict(kv.split("=", 1) for kv in (x.strip() for x in val.split(", ")) if "=" in kv)
+        elif key == "output":
+            cur["output"] = val
+    if any(t != stats_tables[0] for t in stats_tables[1:]):
+        raise ValueError(f"dry-run printed differing Job stats tables: {stats_tables}")
+    return list(jobs.values()), (stats_tables[0] if stats_tables else {})
+
+
+def uses_gpu(job: dict) -> bool:
+    res = job.get("resources", {})
+    if "gpu" in res.get("gres", ""):
+        return True
+    try:
+        return int(res.get("gpus", res.get("gpu", "0")) or 0) > 0
+    except ValueError:
+        return True  # unparsable: treat as GPU, fail closed
+
+
+def inference_jobs(jobs: list[dict]) -> list[dict]:
+    return [j for j in jobs if j["rule"] in ALWAYS_INFERENCE or (j["rule"].startswith("inference_") and uses_gpu(j))]
+
+
+def job_id(job: dict) -> str:
+    w = job.get("wildcards", {})
+    return f"{w.get('run_id', w.get('env_id', '?'))}:{w.get('init_time', '?')}"
+
+
+def normalise_id(s: str) -> str:
+    run, sep, init = s.strip().partition(":")  # run ids have no colon; init may ("2025-03-03T12:00")
+    if not sep:
+        raise ValueError(f"id {s!r} is not <run_id>:<init_time>")
+    return f"{run}:{re.sub(r'[^0-9]', '', init)}"
+
+
+def read_expected_ids(arg: str) -> list[str]:
+    if arg.startswith("@"):
+        lines = Path(arg[1:]).read_text().splitlines()
+        items = [x.split("#", 1)[0].strip() for x in lines]
+    else:
+        items = [x.strip() for x in arg.split(",")]
+    return [normalise_id(x) for x in items if x]
+
+
+def check(jobs: list[dict], stats: dict[str, int], expect_n: int | None, expect_ids: list[str] | None) -> tuple[bool, list[str]]:
+    """Returns (ok, report lines)."""
+    lines = []
+    ok = True
+    by_rule: dict[str, int] = {}
+    for j in jobs:
+        by_rule[j["rule"]] = by_rule.get(j["rule"], 0) + 1
+    if not stats and jobs:
+        ok = False
+        lines.append("REFUSED: no Job stats table in the dry-run output, the parse cannot be verified")
+    for rule in sorted(set(by_rule) | set(stats)):
+        if by_rule.get(rule, 0) != stats.get(rule, 0):
+            ok = False
+            lines.append(f"REFUSED: parsed {by_rule.get(rule, 0)} {rule} jobs, snakemake's Job stats say {stats.get(rule, 0)}")
+    inf = inference_jobs(jobs)
+    lines.append(f"inference jobs planned: {len(inf)}")
+    for j in sorted(inf, key=job_id):
+        w = j.get("wildcards", {})
+        run = w.get("run_id", w.get("env_id", "?"))
+        lines.append(f"  {j['rule']}  {run.split('/')[0]}  {run}:{w.get('init_time', '?')}  "
+                     f"[{', '.join(f'{k}={v}' for k, v in j.get('resources', {}).items() if k in ('gres', 'gpus', 'slurm_partition', 'runtime'))}]")
+    found = sorted(job_id(j) for j in inf)
+    if len(found) != len(set(found)):
+        ok = False
+        lines.append(f"REFUSED: duplicate inference ids {found}")
+    if expect_ids is not None:
+        want = sorted(set(expect_ids))
+        lines.append(f"expected ids ({len(want)}): {want}")
+        extra, missing = sorted(set(found) - set(want)), sorted(set(want) - set(found))
+        if extra or missing:
+            ok = False
+            lines.append(f"REFUSED: unplanned inference jobs {extra}; expected but not planned {missing}")
+    else:
+        lines.append(f"expected count: {expect_n}")
+        if len(found) != expect_n:
+            ok = False
+            lines.append(f"REFUSED: {len(found)} inference jobs planned, {expect_n} expected")
+    lines.append("MATCH: submitting" if ok else "NOT SUBMITTED")
+    return ok, lines
+
+
+def results_dir(jobs: list[dict]) -> Path | None:
+    for j in jobs:
+        if j["rule"] == "experiment_config" and j.get("output", "").endswith("config.yaml"):
+            return Path(j["output"]).parent
+    return None
+
+
+def build_command(configfile: Path, target: str, cores: int, extra: list[str]) -> list[str]:
+    from evalml.cli import _base_snakemake_command, load_yaml
+    from evalml.config import ConfigModel
+
+    config = ConfigModel.model_validate(load_yaml(configfile))
+    return _base_snakemake_command(config, configfile, cores) + [target] + list(extra)
+
+
+def main(argv: list[str] | None = None, run=subprocess.run, build=build_command) -> int:
+    argv = list(sys.argv[1:] if argv is None else argv)
+    extra: list[str] = []
+    if "--" in argv:
+        i = argv.index("--")
+        argv, extra = argv[:i], argv[i + 1:]
+    ap = argparse.ArgumentParser(prog="submit_guarded", description=__doc__.split("\n\n")[0])
+    g = ap.add_mutually_exclusive_group(required=True)
+    g.add_argument("--expect-inference", type=int, metavar="N")
+    g.add_argument("--expect-inits", metavar="IDS|@FILE")
+    ap.add_argument("--target", default="experiment_all")
+    ap.add_argument("--cores", type=int, default=4)
+    ap.add_argument("--check-dir", type=Path, default=None, help="where to write submit_check.txt (default: from the plan)")
+    ap.add_argument("configfile", type=Path)
+    try:
+        a = ap.parse_args(argv)
+    except SystemExit:
+        return EXIT_REFUSED  # a missing/invalid --expect-* flag refuses: nothing submitted
+    if a.expect_inference is not None and a.expect_inference < 0:
+        print("REFUSED: --expect-inference must be >= 0", file=sys.stderr)
+        return EXIT_REFUSED
+    if any(x in ("-n", "--dry-run", "--dryrun") for x in extra):
+        print("REFUSED: pass no dry-run flag; the wrapper dry-runs itself", file=sys.stderr)
+        return EXIT_REFUSED
+    try:
+        expect_ids = read_expected_ids(a.expect_inits) if a.expect_inits is not None else None
+    except (OSError, ValueError) as e:
+        print(f"REFUSED: --expect-inits: {e}", file=sys.stderr)
+        return EXIT_REFUSED
+
+    cmd = build(a.configfile, a.target, a.cores, extra)
+    dry = cmd + ["--dry-run"]
+    r = run(dry, capture_output=True, text=True)
+    out = (r.stdout or "") + "\n" + (r.stderr or "")
+    if r.returncode != 0:
+        print(out[-4000:], file=sys.stderr)
+        print(f"REFUSED: dry-run failed (rc {r.returncode})", file=sys.stderr)
+        return EXIT_REFUSED
+    try:
+        jobs, stats = parse_dryrun(out)
+    except ValueError as e:
+        print(f"REFUSED: {e}", file=sys.stderr)
+        return EXIT_REFUSED
+    ok, lines = check(jobs, stats, a.expect_inference, expect_ids)
+    head = [f"submit_guarded {datetime.now().isoformat(timespec='seconds')} user={os.environ.get('USER', '?')}",
+            f"cwd: {Path.cwd()}", f"dry-run: {shlex.join(dry)}", f"command: {shlex.join(cmd)}",
+            f"jobs planned: {len(jobs)} {dict(sorted(stats.items()))}"]
+    text = "\n".join(head + lines) + "\n"
+    print(text, end="")
+    dest = a.check_dir or ((results_dir(jobs) / "provenance") if results_dir(jobs) else None)
+    paths = []
+    if dest is not None:
+        dest.mkdir(parents=True, exist_ok=True)
+        paths.append(dest / "submit_check.txt")
+    log_dir = Path("output/provenance/submit_checks")
+    log_dir.mkdir(parents=True, exist_ok=True)
+    paths.append(log_dir / f"{datetime.now().strftime('%Y%m%dT%H%M%S')}_{a.configfile.stem}.txt")
+    for p in paths:
+        p.write_text(text)
+    if not ok:
+        return EXIT_REFUSED
+    env = dict(os.environ)
+    env["EVALML_SUBMIT_CHECK"] = str(paths[-1].resolve())
+    if env.get("SCRATCH") and not env.get("UV_CACHE_DIR"):
+        env["UV_CACHE_DIR"] = str(Path(env["SCRATCH"]) / ".cache" / "uv")
+    Path(".evalml_snakemake_cmd.txt").write_text(shlex.join(cmd) + "\n")
+    return run(cmd, env=env).returncode
+
+
+if __name__ == "__main__":
+    sys.exit(main())
