@@ -1,0 +1,50 @@
+# improve_varda-crps checkpoint denylist (evalml.checkpoint_denylist). Versioned; every entry needs a reason.
+# A checkpoint is refused before inference on a direct hit (run id, checkpoint uuid, file sha256, file under
+# a listed path) or when any ancestor (fork_run_id, warm_start, parent_uuid; walked upward only) matches.
+# Built from checkpoint metadata and file hashes only (eval/diag/denylist/, job 6007030); no scores or outputs opened.
+ancestor_search_roots:
+  - /scratch/mch/fzanetta/projects/devml/varda-forecaster-ens-sgm/output
+  - /scratch/mch/fzanetta/projects/devml/varda-forecaster-det-sgm/output
+entries:
+  - id: fzanetta-4_sgm_finetuning-spectral-353a2ed4
+    reason: >-
+      Fine-tune of stormy-plateau 505f8 (fork_run_id 505f8dfaef0f4364b200ffa2abee3ce3, transfer_learning,
+      load_weights_only) on KENDA-CH1 v2.0 cut into IFS-OD combined-land, trained 2024-01 -> 2025-12:
+      it saw the 2025 validation/test weather of improve_varda-crps, so it and any checkpoint derived
+      from it must not be evaluated on those periods.
+    # anemoi config.training.run_id; MLflow was offline (tracking_uri null), no separate MLflow run id exists.
+    run_ids:
+      - 353a2ed4-6b29-471b-b46f-29131fe8677e
+    paths:
+      - /scratch/mch/fzanetta/projects/devml/varda-forecaster-ens-sgm/output/4_sgm_finetuning/spectral/checkpoint/353a2ed4-6b29-471b-b46f-29131fe8677e
+    # one per checkpoint file in the run folder (file: uuid / sha256)
+    uuids:
+      - a6305b0d-ea0a-4bd4-98f1-990c097fba74  # anemoi-by_epoch-epoch_000-step_001458.ckpt
+      - 0bef7005-bb3b-4d67-9c27-125ed0301852  # anemoi-by_epoch-epoch_001-step_002916.ckpt
+      - 2fb86eed-fa72-4bcb-89f7-327eb7791ef4  # anemoi-by_epoch-epoch_002-step_004374.ckpt
+      - 1129527f-7776-4886-84a4-302407c65246  # anemoi-by_time-epoch_003-step_004698.ckpt
+      - c292b440-8f69-41ad-bfe7-776b78a5064e  # anemoi-by_time-epoch_003-step_004983.ckpt
+      - e239a0f2-1496-4563-a72d-6831e32657dc  # anemoi-by_time-epoch_003-step_005260.ckpt
+      - 629bda18-af5b-4cc5-8cf7-9edc1e51f8a2  # inference-anemoi-by_epoch-epoch_000-step_001458.ckpt
+      - 5c7240e0-2df9-45f5-8cae-a6a2d61fddf3  # inference-anemoi-by_epoch-epoch_001-step_002916.ckpt
+      - f076d65f-6180-4cef-86c8-156b3010a8fa  # inference-anemoi-by_epoch-epoch_002-step_004374.ckpt
+      - 42cfccf1-7a8f-4a9e-b2ff-e61c794ee9a7  # inference-anemoi-by_time-epoch_003-step_004698.ckpt
+      - 2bba1da8-68cd-45c0-a4f3-756c1db2b7ed  # inference-anemoi-by_time-epoch_003-step_004983.ckpt
+      - a34957b2-1d66-4034-a2d7-621018a6293a  # inference-anemoi-by_time-epoch_003-step_005260.ckpt
+      - d5428943-ed45-496c-a49d-1b448b6b4a41  # inference-last.ckpt
+      - 47a49d2b-d095-45d6-8131-f57fc3f6f129  # last.ckpt
+    sha256:
+      - 4564ee1e1b36aaaca0a8e48f758630c366863152bf0a40fd0716c91bd9cb68e2  # anemoi-by_epoch-epoch_000-step_001458.ckpt
+      - 943bd9e8d9ea16763d5b3651e2ec14e50d0fbde82f1fb4ce109e2ccf86f70891  # anemoi-by_epoch-epoch_001-step_002916.ckpt
+      - 6ec27e9c2b66c032b21c1da6fb5614ffa078e5fb5404bf3af90b3adc84873382  # anemoi-by_epoch-epoch_002-step_004374.ckpt
+      - 468a3675aa1e07fe8913f62a5744705343b5c327592ae0b274d486ea13969269  # anemoi-by_time-epoch_003-step_004698.ckpt
+      - 0cf925d2c3abea9d45e4367c59d354653f1d0fd33c5d037c01e2b1690254b523  # anemoi-by_time-epoch_003-step_004983.ckpt
+      - 3a8ed015a0eb03111766fe51ee6a0405f6c7464b1519c3c0e55d7792b10b254e  # anemoi-by_time-epoch_003-step_005260.ckpt
+      - db5978f92d94335571852440f16dc7f395e30c2b516929c7544b5dda323da707  # inference-anemoi-by_epoch-epoch_000-step_001458.ckpt
+      - df4b561b208fdde52343c577cad95268f2d82e6cd013a72f75d648d4c7d5f362  # inference-anemoi-by_epoch-epoch_001-step_002916.ckpt
+      - 9e3956f7fe571b38f53de21a8f724ba55092c542e267956a1ec2bb5eaaa1b1af  # inference-anemoi-by_epoch-epoch_002-step_004374.ckpt
+      - 290dfc26ead838931479f9435c396a40f027901f1b9c2ebaac1625817601cd15  # inference-anemoi-by_time-epoch_003-step_004698.ckpt
+      - adc3ef63a12b5e194fc0470cd0fddd2d905609e8462ca4d463c19528dd926178  # inference-anemoi-by_time-epoch_003-step_004983.ckpt
+      - 4b9d2d189dba63fd53a2dfd1eccd12d0e8a27a356eccc74d4baa4d8f7e7d620b  # inference-anemoi-by_time-epoch_003-step_005260.ckpt
+      - 7e859775ca18b7661479c541f9a3a452034b98ad37ddf1baaec1a7b3127884e5  # inference-last.ckpt
+      - 623c7a0bd4e12407b1d7fdabcb73604eb4bd1ebdaa94d06d78a608e1a6390106  # last.ckpt

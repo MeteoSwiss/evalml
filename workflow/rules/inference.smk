@@ -51,6 +51,44 @@ rule inference_get_checkpoint:
         """
 
 
+# improve_varda-crps checkpoint denylist (evalml.checkpoint_denylist, config/denylist_checkpoints.yaml):
+# refuse a checkpoint BEFORE inference if it, or any ancestor (fork_run_id / warm_start / parent_uuid,
+# walked upward only), is denylisted by run id, uuid, file sha256 or path. Metadata and hash only.
+rule inference_denylist_check:
+    input:
+        "src/evalml/checkpoint_denylist.py",
+        denylist="config/denylist_checkpoints.yaml",
+        checkpoint=rules.inference_get_checkpoint.output.checkpoint,
+        metadata=rules.inference_get_checkpoint.output.metadata,
+    output:
+        OUT_ROOT / "data/runs/{env_id}/denylist_check.json",
+    log:
+        OUT_ROOT / "logs/inference_denylist_check/{env_id}.log",
+    localrule: True
+    run:
+        import json
+        from pathlib import Path
+        from evalml.checkpoint_denylist import (
+            check_checkpoint,
+            load_denylist,
+            sha256_file,
+        )
+
+        dl = load_denylist(input.denylist)
+        with open(input.metadata) as mf:
+            meta = json.load(mf)
+        ckpt = Path(input.checkpoint).resolve()
+        sha = sha256_file(ckpt)
+        with open(log[0], "w") as fh:
+            fh.write(f"checkpoint {ckpt}\nsha256 {sha}\n")
+            report = check_checkpoint(meta, dl, file_sha256=sha, checkpoint_path=str(ckpt))
+            fh.write(json.dumps(report, indent=1, default=str) + "\n")
+            fh.write(f"PASS: {wildcards.env_id} not denylisted\n")
+        report["denylist_sha256"] = sha256_file(input.denylist)
+        with open(output[0], "w") as fh:
+            json.dump(report, fh, indent=1, default=str)
+
+
 # Generate a requirements.txt that contains the information needed
 # to set up a virtual environment for inference of a specific checkpoint.
 # The list of dependencies is taken from the checkpoint's MLFlow run metadata,
@@ -207,6 +245,8 @@ rule inference_prepare_forecaster:
         / f"data/runs/{RUN_CONFIGS[wc.run_id]['env_id']}/inference-last.ckpt",
         config=lambda wc: Path(RUN_CONFIGS[wc.run_id]["config"]).resolve(),
         holdout=lambda wc: holdout_dep(wc) if run_uses_holdout(wc.run_id) else [],
+        denylist=lambda wc: OUT_ROOT
+        / f"data/runs/{RUN_CONFIGS[wc.run_id]['env_id']}/denylist_check.json",
     output:
         config=Path(OUT_ROOT / "data/runs/{run_id}/{init_time}/config.yaml"),
         resources=directory(OUT_ROOT / "data/runs/{run_id}/{init_time}/resources"),
