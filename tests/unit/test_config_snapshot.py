@@ -65,3 +65,21 @@ def test_missing_snapshot_or_file_fails(repo, tmp_path):
     with pytest.raises(RuntimeError, match="missing:"):
         check_snapshot(dest)
     assert (dest / SNAPSHOT).read_text().count("\n") == 4
+
+
+def _git_txt(dest):
+    return dict(line.split(" ", 1) for line in (dest / "git.txt").read_text().splitlines()[:3])
+
+
+def test_git_txt_records_head_and_clean_flag(repo, tmp_path):
+    head = subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"], check=True,
+                          stdout=subprocess.PIPE, text=True).stdout.strip()
+    (repo / "untracked_output.log").write_text("x")  # untracked files do not make it dirty
+    g = _git_txt(_snap(repo, tmp_path))
+    assert g["HEAD"] == head and len(head) == 40
+    assert g["dirty"] == "false"
+
+
+def test_git_txt_dirty_when_tracked_file_modified(repo, tmp_path):
+    (repo / "resources/inference/metadata/patch.yaml").write_text("a: 2\n")
+    assert _git_txt(_snap(repo, tmp_path))["dirty"] == "true"

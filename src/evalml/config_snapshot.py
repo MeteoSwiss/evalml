@@ -7,7 +7,8 @@ At workflow start (`onstart`, main process only, never on a dry run) the workflo
     `sha256sum` format, plus a `git:HEAD` line with the evalml commit;
   - `configs/`: copies of those files (paths relative to the repo);
   - `resolved_config.yaml`: the validated experiment config with defaults;
-  - `git.txt`: evalml HEAD, branch, and `git status --porcelain`.
+  - `git.txt`: evalml HEAD, branch, `dirty true|false` (tracked changes vs HEAD) and
+    `git status --porcelain`.
 Aggregation, metric plots, dashboard and scorecards first run `python -m evalml.config_snapshot
 check <dir>`: if a live file no longer hashes to its snapshot (or HEAD moved), the step fails.
 A config edited mid-run is therefore a hard error instead of a silent mix.
@@ -76,8 +77,18 @@ def write_snapshot(dest: Path, files: list[Path], resolved_config: dict, repo: P
                             stdout=subprocess.PIPE, text=True).stdout.strip()
     status = subprocess.run(["git", "-C", str(repo), "status", "--porcelain"],
                             stdout=subprocess.PIPE, text=True).stdout
-    (dest / "git.txt").write_text(f"HEAD {head}\nbranch {branch}\nstatus --porcelain:\n{status}")
+    dirty = git_dirty(repo)
+    (dest / "git.txt").write_text(f"HEAD {head}\nbranch {branch}\ndirty {str(dirty).lower()}\n"
+                                  f"status --porcelain:\n{status}")
     return dest / SNAPSHOT
+
+
+def git_dirty(repo: Path) -> bool:
+    """True if tracked files differ from HEAD (staged or not). Untracked files (outputs, logs)
+    do not count; they are still listed under `status --porcelain` in git.txt."""
+    out = subprocess.run(["git", "-C", str(repo), "status", "--porcelain", "--untracked-files=no"],
+                         check=True, stdout=subprocess.PIPE, text=True).stdout
+    return bool(out.strip())
 
 
 def check_snapshot(dest: Path) -> int:
