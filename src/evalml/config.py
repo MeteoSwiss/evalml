@@ -922,6 +922,17 @@ class GlobalResources(BaseModel):
         return [f"{key}={value}" for key, value in self.model_dump().items()]
 
 
+class InferenceBatch(BaseModel):
+    """Several inits per Slurm job, one after another on the same node (evalml.inference_batch)."""
+
+    model_config = {"extra": "forbid"}
+
+    inits_per_job: int = Field(..., ge=2, le=40, description="Most inits that one Slurm job runs.")
+    runtime_min: int = Field(
+        55, ge=15, le=60, description="Time limit of that job in minutes; no init starts in its last 10 minutes."
+    )
+
+
 class Profile(BaseModel):
     """Workflow execution profile."""
 
@@ -932,6 +943,12 @@ class Profile(BaseModel):
     batch_rules: Dict[str, int] = Field(
         default_factory=dict,
         description="Define batches of the same rule that shall be executed within one job submission.",
+    )
+
+    inference_batch: InferenceBatch | None = Field(
+        None,
+        description="Run several inits per Slurm job. Only the submission changes: same plan, command, seeds and run ids. "
+        "Default: one job per init.",
     )
 
     def parsable(self) -> Dict[str, str]:

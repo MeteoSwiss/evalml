@@ -272,3 +272,36 @@ def test_unhashed_local_module_refuses_before_dry_run(tmp_path):
 def test_env_flags_without_a_venv_refuse(tmp_path):
     assert _refused_before_dry_run(_env_main(tmp_path, ["--expect-env-sha256", ENV_A], venv=False))
     assert _refused_before_dry_run(_env_main(tmp_path, ["--gate"], venv=False))
+
+
+# --- inference batching and members (board 1406-1410) ---
+def _batch_cfg(tmp_path, batch, members=10):
+    f = tmp_path / "b.yaml"
+    prof = "profile:\n  inference_batch: {inits_per_job: 2}\n" if batch else "profile: {}\n"
+    f.write_text(prof + f"runs:\n  - forecaster:\n      checkpoint: /store_new/x.ckpt\n      ensemble: {{members: {members}, seed: 0}}\n")
+    return f
+
+
+def test_batching_is_reported_and_inits_are_still_counted(tmp_path, capsys, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    run = FakeRun(_plan(["202503030000", "202503031200", "202503040000"]))
+    args = ["--expect-members", "10", "--check-dir", str(tmp_path / "chk"), str(_batch_cfg(tmp_path, True))]
+    assert main(["--expect-inference", "3", *args], run=run, build=_build) == 0
+    text = (tmp_path / "chk/submit_check.txt").read_text()
+    assert "up to 2 inits per Slurm job" in text and "3 inits need at least 2 Slurm jobs" in text and "members per run: [10]" in text
+    assert main(["--expect-inference", "2", *args], run=FakeRun(_plan(["202503030000", "202503031200", "202503040000"])), build=_build) == EXIT_REFUSED
+
+
+def test_wrong_member_count_refuses(tmp_path, capsys):
+    run = FakeRun(_plan(["202503030000"]))
+    assert main(["--expect-inference", "1", "--expect-members", "10", str(_batch_cfg(tmp_path, False, 5))], run=run, build=_build) == EXIT_REFUSED
+    assert run.calls == [] and "--expect-members 10" in capsys.readouterr().err
+
+
+def test_gate_rows_are_never_batched(tmp_path, capsys, monkeypatch):
+    import evalml.submit_guard as sg
+
+    monkeypatch.setattr(sg, "check_envs", lambda *a: [])
+    run = FakeRun(_plan(["202503030000"]))
+    assert main(["--expect-inference", "1", "--gate", str(_batch_cfg(tmp_path, True))], run=run, build=_build) == EXIT_REFUSED
+    assert run.calls == [] and "one init per job" in capsys.readouterr().err

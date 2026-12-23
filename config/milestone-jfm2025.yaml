@@ -87,3 +87,6 @@ profile:
     gpus: 0
     slurm_account: s83
   jobs: 8
+  inference_batch:  # several inits per Slurm job (board 1406); the same for the reference and every B milestone
+    inits_per_job: 11
+    runtime_min: 55

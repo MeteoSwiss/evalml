@@ -11,6 +11,8 @@ not planned.
    of a venv), it refuses unless --expect-env-sha256 is given (board 1210/1211).
    Every checkpoint under the project folder is also checked against its MANIFEST.json (sha256, size, run id, step;
    evalml.checkpoint_manifest, board 1303); the result goes to submit_check.txt like the env lines.
+   With `profile.inference_batch` the report states the batching; --gate refuses it (gate rows stay one init per job).
+   --expect-members N refuses unless every ensemble run in the config has N members.
 1. Builds the same snakemake command as `evalml experiment` (profile, --configfile, --cores,
    --latency-wait, target, extra args) and runs it first with --dry-run (job details on).
 2. Parses every job block of the dry-run; the inference jobs are `inference_execute` and any other
@@ -234,6 +236,20 @@ def check_envs(cfg: dict, expect: str | None, frozen: Path | None, probe) -> lis
     return lines
 
 
+def batch_lines(cfg: dict, n_inits: int | None = None) -> list[str]:
+    b = (cfg.get("profile") or {}).get("inference_batch")
+    if not b:
+        return ["inference batching: none, one Slurm job per init"]
+    n = b["inits_per_job"]
+    return [f"inference batching: up to {n} inits per Slurm job, one process per member"
+            + (f"; {n_inits} inits need at least {-(-n_inits // n)} Slurm jobs" if n_inits is not None else "")]
+
+
+def config_members(cfg: dict) -> list:
+    """Ensemble size of every run in the config (None for a deterministic run)."""
+    return [(m.get("ensemble") or {}).get("members") for r in cfg.get("runs") or [] for m in r.values() if isinstance(m, dict) and "checkpoint" in m]
+
+
 def build_command(configfile: Path, target: str, cores: int, extra: list[str]) -> list[str]:
     from evalml.cli import _base_snakemake_command, load_yaml
     from evalml.config import ConfigModel
@@ -256,6 +272,7 @@ def main(argv: list[str] | None = None, run=subprocess.run, build=build_command,
                     help="env_sha256 the config's inference_venv must have; required while no venv_check.json records it")
     ap.add_argument("--gate", action="store_true", help="also compare with the frozen gate record")
     ap.add_argument("--frozen", type=Path, default=None, help="with --gate: record path (default eval/diag/gate_frozen.json)")
+    ap.add_argument("--expect-members", type=int, default=None, metavar="N", help="ensemble size every run must have")
     ap.add_argument("--target", default="experiment_all")
     ap.add_argument("--cores", type=int, default=4)
     ap.add_argument("--check-dir", type=Path, default=None, help="where to write submit_check.txt (default: from the plan)")
@@ -293,6 +310,13 @@ def main(argv: list[str] | None = None, run=subprocess.run, build=build_command,
             subprocess.SubprocessError) as e:
         print(f"REFUSED before the dry-run: env check: {e}", file=sys.stderr)
         return EXIT_REFUSED
+    if a.gate and (cfg.get("profile") or {}).get("inference_batch"):
+        print("REFUSED: --gate with profile.inference_batch: gate rows run one init per job", file=sys.stderr)
+        return EXIT_REFUSED
+    members = config_members(cfg)
+    if a.expect_members is not None and (not members or set(members) != {a.expect_members}):
+        print(f"REFUSED: --expect-members {a.expect_members}, the config's runs have {members}", file=sys.stderr)
+        return EXIT_REFUSED
     try:
         env_lines += checkpoint_manifest.check_config(cfg, checkpoint_manifest.PROJECT)
     except (checkpoint_manifest.CheckpointManifestError, OSError) as e:
@@ -319,7 +343,8 @@ def main(argv: list[str] | None = None, run=subprocess.run, build=build_command,
     head = [f"submit_guarded {datetime.now().isoformat(timespec='seconds')} user={os.environ.get('USER', '?')}",
             f"cwd: {Path.cwd()}", f"dry-run: {shlex.join(dry)}", f"command: {shlex.join(cmd)}",
             f"jobs planned: {len(jobs)} {dict(sorted(stats.items()))}"]
-    text = "\n".join(head + env_lines + lines) + "\n"
+    batching = [f"members per run: {members}"] + batch_lines(cfg, len(inference_jobs(jobs)))
+    text = "\n".join(head + env_lines + batching + lines) + "\n"
     print(text, end="")
     dest = a.check_dir or ((results_dir(jobs) / "provenance") if results_dir(jobs) else None)
     paths = []

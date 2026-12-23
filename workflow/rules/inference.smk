@@ -493,6 +493,10 @@ rule inference_execute:
             if config["profile"]["default_resources"].get("slurm_account")
             else ""
         ),
+        # profile.inference_batch: hand the init to a shared worker job (evalml.inference_batch)
+        batch_inits=(config["profile"].get("inference_batch") or {}).get("inits_per_job", 1),
+        batch_runtime=(config["profile"].get("inference_batch") or {}).get("runtime_min", 55),
+        batch_spool=(OUT_ROOT / "logs/inference_batches").resolve(),
     # fmt: off
     shell:
         """
@@ -537,6 +541,30 @@ rule inference_execute:
             # are not affected. The job script runs the same command as the srun did.
             printf "%s\\n" "#!/bin/bash" "set -euo pipefail" "{params.srun_cmd}" > inference_job.sh
             rc=0
+            if [ {params.batch_inits} -gt 1 ]; then
+                # The worker's environment is that of its first init: this script brings its own
+                # folder, launcher function and output file, then runs the same inference_job.sh.
+                {{
+                    echo "cd '$PWD' && exec >inference_job.out 2>&1 || exit 1"
+                    declare -f _run_inference
+                    echo "export -f _run_inference"
+                    echo "bash inference_job.sh"
+                }} > inference_batch_item.sh
+                rm -f inference_job.out
+                python -m evalml.inference_batch --spool {params.batch_spool} --item inference_batch_item.sh \
+                    --label {wildcards.run_id}:{wildcards.init_time} \
+                    --inits-per-job {params.batch_inits} --runtime-min {params.batch_runtime} -- \
+                    --job-name=anemoi-inference \
+                    {params.uenv_flag} \
+                    {params.account_flag} \
+                    --partition={resources.slurm_partition} \
+                    --cpus-per-task={resources.cpus_per_task} \
+                    --mem-per-cpu={resources.mem_mb_per_cpu} \
+                    --gres={resources.gres} \
+                    --ntasks={resources.ntasks} || rc=$?
+                if [ -e inference_job.out ]; then cat inference_job.out; fi
+                exit $rc
+            fi
             sbatch --wait \
                 --job-name=anemoi-inference \
                 {params.uenv_flag} \
