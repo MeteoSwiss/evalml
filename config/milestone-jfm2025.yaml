@@ -1,0 +1,120 @@
+# yaml-language-server: $schema=../workflow/tools/config.schema.json
+description: |
+  improve_varda-crps milestone eval (board 1262/1265): 33 JFM-2025 validation inits, 2025-01-01T00 + k*60 h,
+  without inits whose 0-72 h window overlaps the 21-23 March foehn. 10 seeded members, 0/72/6, ws .venv.
+  Reference: stormy-plateau (505f8) with z-harmonised KENDA ICs. sp-kenda-B is added per checkpoint.
+  Submit only through tools/crps-improve/submit_guarded.sh.
+
+config_label: milestone-jfm2025
+
+dates:
+  - 2025-01-01T00:00
+  - 2025-01-03T12:00
+  - 2025-01-06T00:00
+  - 2025-01-08T12:00
+  - 2025-01-11T00:00
+  - 2025-01-13T12:00
+  - 2025-01-16T00:00
+  - 2025-01-18T12:00
+  - 2025-01-21T00:00
+  - 2025-01-23T12:00
+  - 2025-01-26T00:00
+  - 2025-01-28T12:00
+  - 2025-01-31T00:00
+  - 2025-02-02T12:00
+  - 2025-02-05T00:00
+  - 2025-02-07T12:00
+  - 2025-02-10T00:00
+  - 2025-02-12T12:00
+  - 2025-02-15T00:00
+  - 2025-02-17T12:00
+  - 2025-02-20T00:00
+  - 2025-02-22T12:00
+  - 2025-02-25T00:00
+  - 2025-02-27T12:00
+  - 2025-03-02T00:00
+  - 2025-03-04T12:00
+  - 2025-03-07T00:00
+  - 2025-03-09T12:00
+  - 2025-03-12T00:00
+  - 2025-03-14T12:00
+  - 2025-03-17T00:00
+  - 2025-03-24T12:00
+  - 2025-03-27T00:00
+
+runs:
+  - forecaster:
+      checkpoint: /store_new/mch/msopr/ml/models/stormy-plateau/inference-last.ckpt  # run 505f8dfa…, uuid 3cd5508a
+      label: stormy-plateau (KENDA ICs, z harmonised)
+      expected_ic: kenda-zharm
+      trained_with_harmonise: false  # stormy-plateau: trained on REA-L-CH1
+      cross_convention_reason: "REA-L-trained; harmonised KENDA ICs reproduce its training convention"
+      steps: 0/72/6
+      config: resources/inference/configs/sgm-multidataset-forecaster-kendach1-zharm-ws-od.yaml
+      inference_venv: /scratch/mch/cosuna/varda-crps-improve/ws/.venv
+      ensemble:
+        members: 10
+        seed: 0
+      output_variables: [2t, 2d, 10u, 10v, sp, msl, tp, z]
+  # B milestone: uncomment and set the checkpoint once it exists (board 1265)
+  #- forecaster:
+  #    checkpoint: /scratch/mch/cosuna/varda-crps-improve/checkpoints/sp-kenda-B/1k/FILL-IN.ckpt
+  #    label: sp-kenda-B 1k (KENDA ICs)
+  #    expected_ic: kenda-raw
+  #    trained_with_harmonise: false  # sp-kenda-B: native KENDA, harmonise_z false
+  #    steps: 0/72/6
+  #    config: resources/inference/configs/sgm-multidataset-forecaster-kendach1-od.yaml
+  #    inference_venv: /scratch/mch/cosuna/varda-crps-improve/ws/.venv
+  #    ensemble:
+  #      members: 10
+  #      seed: 0
+  #    output_variables: [2t, 2d, 10u, 10v, sp, msl, tp, z]
+
+truth:
+  label: KENDA-CH1
+  root: /store_new/mch/msopr/ml/datasets/mch-ich1-1km-2024-2025-1h-pl13-v1.0.zarr
+
+experiment:
+  params:
+    - SP_10M
+    - U_10M
+    - V_10M
+    - T_2M
+    - TD_2M
+    - PMSL
+    - TOT_PREC6
+  stratification:
+    regions:
+      - icon
+      - alpennordhang
+      - alpensuedseite
+    root: /store_new/mch/msopr/ml/regions/Prognoseregionen_LV95_20220517
+  thresholds:
+    SP_10M:
+      gt: [10.0, 15.0]
+    TOT_PREC6:
+      gt: [10, 20]
+  dashboard:
+    stratification:
+      - region
+      - init_hour
+  spectra:
+    enabled: false
+  scoremaps:
+    enabled: false
+
+locations:
+  output_root: output/
+
+profile:
+  executor: slurm
+  global_resources:
+    gpus: 4
+  default_resources:
+    slurm_partition: "postproc"
+    cpus_per_task: 1
+    mem_mb_per_cpu: 1800
+    runtime: "1h"
+    gpus: 0
+    slurm_account: s83
+  jobs: 8
