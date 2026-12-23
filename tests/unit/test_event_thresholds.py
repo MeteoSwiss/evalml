@@ -52,13 +52,73 @@ def test_row_floor_binds_and_missing_windows_are_left_out():
     x = np.linspace(0, 8, len(T))
     x[-3:] = [30, np.nan, 12]
     r = et.row(T, x, 10.0)
-    p = r["p98"]
+    p = r["by_q"]["p98"]
     assert r["n_missing"] == 1 and p["floor_binds"] and p["threshold"] == 10.0 and p["quantile_value"] < 8
     assert p["n_exceed"] == 2 and p["n_exceed_no_floor"] == 30 and p["n_episodes_48h"] == 1
 
 
 def test_row_without_floor():
     x = np.arange(len(T), dtype=float)
-    r = et.row(T, x, None)
+    r = et.row(T, x, None)["by_q"]
     assert r["p98"]["threshold"] == pytest.approx(np.percentile(x, 98)) and "floor_mm" not in r["p98"]
-    assert r["p97"] < r["p98"]["threshold"] < r["p99"]["threshold"] and r["p98"]["n_exceed"] == 30
+    assert r["p97"]["threshold"] < r["p98"]["threshold"] < r["p99"]["threshold"] and r["p98"]["n_exceed"] == 30
+
+
+def test_national_merges_peaks_up_to_24h_apart():
+    t = lambda h: T[0] + np.timedelta64(h, "h")  # noqa: E731
+    ev = et.national([(t(54), "voralpen", 3.0), (t(0), "jura", 1.0), (t(24), "mittelland", 2.0), (t(24), "jura", 2.5)])
+    assert [(e["first"], e["last"], [r[0] for r in e["regions"]]) for e in ev] == \
+        [(t(0), t(24), ["jura", "jura", "mittelland"]), (t(54), t(54), ["voralpen"])]
+
+
+def _inca(monkeypatch, tmp_path, lost):
+    """inca_window on a 2-cell grid with a constant rate of 6 mm/h; `lost` fields absent."""
+    import data_input.inca as inca
+    import xarray as xr
+
+    def path(root, var, t):
+        f = tmp_path / f"RR_{t:%Y%m%d%H%M}.nc"
+        if t not in lost:
+            f.touch()
+        return f
+
+    da = xr.DataArray(np.full((1, 2), 6.0), dims=("y", "x"), coords={"y": [0.0], "x": [0.0, 1.0]}, attrs={"units": "mm/h"})
+    monkeypatch.setattr(inca, "analysis_file", path)
+    monkeypatch.setattr(inca, "_read_analysis", lambda f, prefix: da)
+    monkeypatch.setattr(et, "_region_masks", lambda lat, lon: {"jura": np.array([True, True])})
+    monkeypatch.setattr(et, "_kenda", lambda: {"lat": np.array([42.0]), "lon": np.array([4.0]), "land": np.array([True])})
+    monkeypatch.setattr(et, "_W", {})
+    return et.inca_window(np.datetime64("2024-03-01T06"))
+
+
+def test_inca_window_strict_and_one_missing_field(monkeypatch, tmp_path):
+    s = et.slots(np.datetime64("2024-03-01T06"))
+    full = _inca(monkeypatch, tmp_path, [])
+    assert full["precip/inca/jura"] == pytest.approx(36.0) and full["precip/inca1/jura"] == pytest.approx(36.0)
+    (tmp_path / "b").mkdir()
+    one = _inca(monkeypatch, tmp_path / "b", s[3:4])
+    assert "precip/inca/jura" not in one and one["precip/inca1/jura"] == pytest.approx(36.0) and len(one["lost"]) == 1
+    (tmp_path / "c").mkdir()
+    two = _inca(monkeypatch, tmp_path / "c", s[3:5])
+    assert set(two) == {"lost"} and len(two["lost"]) == 2
+
+
+def test_summarise_end_to_end_on_synthetic_series():
+    g = np.random.default_rng(0)
+    keys = [f"{'wind' if v[0] == 'SP_10M' else 'precip'}/{sub}/{r}" for sub, v in et.ROLES.items() for r in et.REGIONS]
+    series = {k: g.gamma(1.0, 5.0, len(T)) for k in keys}
+    series["precip/inca/jura"][5] = np.nan
+    n = {k: 10 for k in keys} | {"wind/gt2000/jura": 0}
+    rows, nat, rule = et.summarise(T, series, n)
+    by = {r["key"]: r for r in rows}
+    assert len(rows) == len(keys) - 1 and by["precip/inca/jura"]["n_missing"] == 1
+    assert by["precip/inca/icon"]["region"] == "icon∩INCA-grid" and by["precip/kenda/icon"]["region"] == "icon"
+    assert "sea-dominated" in by["wind/all2000/icon"]["role"] and "floor_mm" not in by["wind/land2000/icon"]["by_q"]["p98"]
+    assert "icon" not in " ".join(nat["inca"]["regions"]) and nat["inca"]["p97"]["n_2024"] == sum(nat["inca"]["p97"]["by_month"])
+    assert set(rule) == {"W", "P", "P_secondary_KENDA"}
+
+
+@pytest.mark.parametrize("n98,n97,q,ok", [(30, 40, "p98", True), (29.9, 30, "p97", True), (20, 29, "p97", False)])
+def test_quantile_choice(n98, n97, q, ok):
+    c = et.choose_quantile({"p98": {"n": n98}, "p97": {"n": n97}}, "n")
+    assert c["chosen"] == q and (c["verdict"] == "enough events") is ok

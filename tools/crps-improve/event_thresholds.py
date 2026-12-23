@@ -3,13 +3,18 @@
     python tools/crps-improve/event_thresholds.py --out ../diag/event_thresholds_2024.json --workers 64
 
 Per region and 6 h valid time (00/06/12/18 UTC, 2024-01-01T00 .. 2024-12-31T18) a spatial statistic gives one series:
-  wind    p99 of SP_10M (KENDA-CH1 v1.0, from U_10M/V_10M) over nodes with FIS/g <= 2000 m (sensitivity 1500 m);
-          summits apart: nodes > 2000 m, and the nearest node of each named summit station;
+  wind    p99 of SP_10M (KENDA-CH1 v1.0, from U_10M/V_10M) over land nodes (lsm >= 0.5) with FIS/g <= 2000 m
+          (sensitivity: 1500 m; land and water <= 2000 m, sea-dominated for icon). Summits apart: nodes > 2000 m;
   precip  p95 of the 6 h amount ending at the valid time: INCA (mean of the 36 10-min rates x 6 h, on the INCA grid,
-          only with all 36 fields present) and KENDA-CH1 v1.0 TOT_PREC_6H.
-The threshold is that series' 2024 p98 (sensitivity p99; never below p97). Precipitation candidates must also reach
+          only with all 36 fields present; sensitivity: one missing field allowed, i.e. sum x 36/35) and KENDA-CH1
+          v1.0 TOT_PREC_6H. All cells of the region; land cells only as a sensitivity row.
+Land is the checkpoint's own field, lsm of the KENDA ifsnames v1.0 zarr (the LAM input), on the INCA grid the value of
+the nearest KENDA node.
+The threshold is that series' 2024 p98 (sensitivity p99; p97 as the lowest allowed alternative). Precipitation candidates must also reach
 10 mm/6 h. A time is a candidate if series > quantile (and >= floor). Declustering: candidates less than 48 h apart
 form one episode; episodes longer than 5 days are split at the lowest value in between (board 434).
+National events (board 429/433/1235): the episode peaks of the six Swiss regions (not icon), sorted in time; peaks at
+most 24 h after the previous one join the same event. W and P are kept apart.
 Times are matched by timestamp, never by index; nothing after 2024 is read.
 """
 
@@ -28,21 +33,20 @@ from pathlib import Path
 import numpy as np
 
 KENDA = "/store_new/mch/msopr/ml/datasets/mch-ich1-1km-2024-2025-1h-pl13-v1.0.zarr"
+KENDA_IFS = "/store_new/mch/msopr/ml/datasets/mch-ich1-1km-2024-2025-1h-pl13-ifsnames-v1.0.zarr"
 INCA = "/store_new/mch/msclim/INCA"
 SHAPES = "/store_new/mch/msopr/ml/regions/Prognoseregionen_LV95_20220517"
 SPEC_REGIONS = ("icon", "alpennordhang", "alpensuedseite")  # the scored regions
 EXTRA_REGIONS = ("jura", "mittelland", "voralpen", "innerealpentaeler")  # rest of the 6-region event design (429/433)
 REGIONS = SPEC_REGIONS + EXTRA_REGIONS
+INCA_ICON = "icon∩INCA-grid"  # the icon box covers the whole INCA grid: another footprint than KENDA's icon
+MIN_EVENTS = 30
 G = 9.80665
 FLOOR_MM = 10.0
 Q_MAIN, Q_SENS, Q_MIN = 98, 99, 97
 SEP = np.timedelta64(48, "h")
 CAP = np.timedelta64(120, "h")
 YEAR = [np.datetime64("2024-01-01T00") + np.timedelta64(6 * k, "h") for k in range(366 * 4)]
-# name: (lat, lon, station height m); approximate coordinates, only used to pick the nearest node
-SUMMITS = {"Saentis": (47.249, 9.343, 2501), "Jungfraujoch": (46.547, 7.985, 3571), "Guetsch": (46.653, 8.616, 2286),
-           "Pilatus": (46.979, 8.252, 2105), "Gornergrat": (45.984, 7.786, 3129),
-           "Weissfluhjoch": (46.833, 9.806, 2691), "Corvatsch": (46.418, 9.821, 3294), "Moleson": (46.546, 7.018, 1974)}
 
 
 # --- pure functions (unit tested) ----------------------------------------------------------------------------------
@@ -86,14 +90,26 @@ def episodes(times: np.ndarray, x: np.ndarray, cand: np.ndarray, sep=SEP, cap=CA
     return [rec(r) for r in runs], [rec(s) for r in runs for s in split(r)]
 
 
+def national(peaks: list[tuple], tol=np.timedelta64(24, "h")) -> list[dict]:
+    """peaks: (time, region, value). Merge peaks whose gap to the previous one is <= tol."""
+    out = []
+    for t, r, v in sorted(peaks, key=lambda p: (p[0], p[1])):
+        if out and t - out[-1]["last"] <= tol:
+            out[-1]["last"] = t
+            out[-1]["regions"].append([r, str(t), round(v, 2)])
+        else:
+            out.append({"first": t, "last": t, "regions": [[r, str(t), round(v, 2)]]})
+    return out
+
+
 def row(times: np.ndarray, x: np.ndarray, floor: float | None) -> dict:
     """Quantiles, thresholds and 2024 counts of one series (NaN = window missing)."""
     ok = np.isfinite(x)
     v = x[ok]
     q = {k: float(np.percentile(v, k)) for k in (Q_MIN, Q_MAIN, Q_SENS)}
-    out = {"n_windows": int(ok.sum()), "n_missing": int((~ok).sum()), "p97": q[Q_MIN], "max": float(v.max()),
+    out = {"n_windows": int(ok.sum()), "n_missing": int((~ok).sum()), "max": float(v.max()),
            "time_of_max": str(times[ok][v.argmax()])}
-    for k, role in ((Q_MAIN, "primary"), (Q_SENS, "sensitivity")):
+    for k, role in ((Q_MAIN, "primary"), (Q_SENS, "sensitivity"), (Q_MIN, "alternative (lowest allowed)")):
         thr = q[k] if floor is None else max(q[k], floor)
         if thr < q[Q_MIN]:
             raise ValueError(f"threshold {thr} below p{Q_MIN}")
@@ -107,8 +123,68 @@ def row(times: np.ndarray, x: np.ndarray, floor: float | None) -> dict:
                 e["episode_peaks"] = [[str(p), round(pv, 3)] for _, _, p, pv in cut]
         if floor is not None:
             e.update({"floor_mm": floor, "floor_binds": bool(q[k] < floor)})
-        out[f"p{k}"] = e
+        out.setdefault("by_q", {})[f"p{k}"] = e
     return out
+
+
+ROLES = {  # sub key: (variable, truth, role, spatial statistic)
+    "land2000": ("SP_10M", "KENDA-CH1 v1.0", "primary", "p99 SP_10M, land <= 2000 m"),
+    "land1500": ("SP_10M", "KENDA-CH1 v1.0", "sensitivity (1500 m)", "p99 SP_10M, land <= 1500 m"),
+    "all2000": ("SP_10M", "KENDA-CH1 v1.0", "sensitivity (land and water)", "p99 SP_10M, all nodes <= 2000 m"),
+    "gt2000": ("SP_10M", "KENDA-CH1 v1.0", "summits", "p99 SP_10M, all nodes > 2000 m"),
+    "inca": ("TOT_PREC6", "INCA", "primary", "p95 TOT_PREC6"),
+    "inca1": ("TOT_PREC6", "INCA", "sensitivity (<= 1 missing field, x 36/35)", "p95 TOT_PREC6"),
+    "incaland": ("TOT_PREC6", "INCA", "sensitivity (land cells)", "p95 TOT_PREC6, land"),
+    "kenda": ("TOT_PREC6", "KENDA-CH1 v1.0", "secondary", "p95 TOT_PREC6"),
+    "kendaland": ("TOT_PREC6", "KENDA-CH1 v1.0", "sensitivity (land cells)", "p95 TOT_PREC6, land")}
+
+
+def national_counts(rows: list[dict], sub: str) -> dict:
+    sel = [r for r in rows if r["key"].split("/")[1] == sub and not r["key"].endswith("/icon")]
+    if len(sel) != 6:
+        raise ValueError(f"{sub}: {len(sel)} Swiss regions, need 6")
+    var, truth, role, _ = ROLES[sub]
+    res = {"variable": var, "truth": truth, "role": role, "regions": [r["region"] for r in sel]}
+    for q in ("p97", "p98", "p99"):
+        ev = national([(np.datetime64(t), r["region"], v) for r in sel for t, v in r["by_q"][q]["episode_peaks"]])
+        month = [0] * 12
+        for e in ev:
+            month[int(str(e["first"])[5:7]) - 1] += 1
+        span = [int((e["last"] - e["first"]) / np.timedelta64(1, "h")) for e in ev]
+        res[q] = {"n_2024": len(ev), "n_apr_dec_pro_rata": round(len(ev) * 275 / 366, 1), "n_apr_dec_2024": sum(month[3:]),
+                  "by_month": month, "max_span_h": max(span, default=0),
+                  "events": [{**e, "first": str(e["first"]), "last": str(e["last"])} for e in ev]}
+    return res
+
+
+def choose_quantile(nat: dict, count: str = "n_apr_dec_pro_rata") -> dict:
+    """Board 1239/1244: p98 if it gives >= 30 national events, else p97 if >= 30, else p97 with "insufficient"."""
+    n98, n97 = nat["p98"][count], nat["p97"][count]
+    q = "p98" if n98 >= MIN_EVENTS else "p97"
+    ok = nat[q][count] >= MIN_EVENTS
+    return {"count": count, "n_p98": n98, "n_p97": n97, "chosen": q,
+            "verdict": "enough events" if ok else f"insufficient evidence expected (n = {n97})"}
+
+
+def summarise(times: np.ndarray, series: dict, n_nodes: dict) -> tuple[list, dict, dict]:
+    """rows per series, national events per truth/role, quantile choice per type."""
+    rows = []
+    for key, x in series.items():
+        _, sub, reg = key.split("/")
+        if n_nodes[key] == 0:
+            continue
+        var, truth, role, stat = ROLES[sub]
+        if (sub, reg) == ("all2000", "icon"):
+            role += ", sea-dominated"
+        base = {"key": key, "variable": var, "region": INCA_ICON if reg == "icon" and truth == "INCA" else reg,
+                "in_spec": reg in SPEC_REGIONS, "truth": truth, "role": role, "spatial_stat": stat, "n_nodes": n_nodes[key]}
+        if reg == "icon" and var == "TOT_PREC6":
+            base["note"] = "information only; INCA and KENDA icon rows have different footprints and are never compared"
+        rows.append(base | row(times, x, FLOOR_MM if var == "TOT_PREC6" else None))
+    nat = {sub: national_counts(rows, sub) for sub in ("land2000", "inca", "inca1", "kenda")}
+    rule = {t: {c: choose_quantile(nat[sub], c) for c in ("n_apr_dec_pro_rata", "n_apr_dec_2024")}
+            for t, sub in (("W", "land2000"), ("P", "inca"), ("P_secondary_KENDA", "kenda"))}
+    return rows, nat, rule
 
 
 # --- readers (one window per call, run in worker processes) --------------------------------------------------------
@@ -138,17 +214,18 @@ def _kenda_setup():
     lat, lon = z["latitudes"][:], z["longitudes"][:]
     index = {d: i for i, d in enumerate(dates)}
     height = z["data"].oindex[index[YEAR[1]], [v.index("FIS")], 0, :][0] / G
+    zi = zarr.open(KENDA_IFS, mode="r")
+    if not (np.array_equal(zi["latitudes"][:], lat) and np.array_equal(zi["longitudes"][:], lon)):
+        raise ValueError("lsm is not on the KENDA v1.0 grid")
+    k0 = int(np.flatnonzero(zi["dates"][:].astype("datetime64[h]") == YEAR[1])[0])
+    land = zi["data"].oindex[k0, [list(zi.attrs["variables"]).index("lsm")], 0, :][0] >= 0.5
     reg = _region_masks(lat, lon)
-    masks = {("le2000", r): m & (height <= 2000) for r, m in reg.items()}
-    masks |= {("le1500", r): m & (height <= 1500) for r, m in reg.items()}
+    masks = {("land2000", r): m & land & (height <= 2000) for r, m in reg.items()}
+    masks |= {("land1500", r): m & land & (height <= 1500) for r, m in reg.items()}
+    masks |= {("all2000", r): m & (height <= 2000) for r, m in reg.items()}
     masks |= {("gt2000", r): m & (height > 2000) for r, m in reg.items()}
-    st = {}
-    for n, (la, lo, h) in SUMMITS.items():
-        d2 = (lat - la) ** 2 + ((lon - lo) * np.cos(np.deg2rad(la))) ** 2
-        k = int(np.argmin(d2))
-        st[n] = {"node": k, "distance_km": float(np.sqrt(d2[k]) * 111.2), "node_height_m": float(height[k]), "station_height_m": h}
     return {"z": z, "ix": [v.index(n) for n in ("U_10M", "V_10M", "TOT_PREC_6H")], "index": index, "missing": missing,
-            "reg": reg, "masks": masks, "stations": st, "ix1h": v.index("TOT_PREC_1H")}
+            "reg": reg, "masks": masks, "land": land, "lat": lat, "lon": lon, "ix1h": v.index("TOT_PREC_1H")}
 
 
 def _kenda():
@@ -166,8 +243,10 @@ def kenda_window(t):
         raise ValueError(f"KENDA {t}: non-finite values at a date not listed as missing")
     sp = np.hypot(d[0], d[1])
     out = {f"wind/{m}/{r}": float(np.percentile(sp[k], 99)) if k.any() else np.nan for (m, r), k in s["masks"].items()}
-    out |= {f"wind/station/{n}": float(sp[i["node"]]) for n, i in s["stations"].items()}
-    return out | {f"precip/kenda/{r}": float(np.percentile(d[2][k], 95)) * 1000 for r, k in s["reg"].items()}
+    for r, k in s["reg"].items():
+        out[f"precip/kenda/{r}"] = float(np.percentile(d[2][k], 95)) * 1000
+        out[f"precip/kendaland/{r}"] = float(np.percentile(d[2][k & s["land"]], 95)) * 1000
+    return out
 
 
 def kenda_1h_check(t):
@@ -180,38 +259,66 @@ def kenda_1h_check(t):
     return float(np.abs(tot - s["z"]["data"].oindex[s["index"][t], [s["ix"][2]], 0, :][0]).max() * 1000)
 
 
+def _inca_masks(x, y):
+    from pyproj import Transformer
+    from scipy.spatial import cKDTree
+
+    xx, yy = np.meshgrid(x, y)
+    lon, lat = Transformer.from_crs("EPSG:21781", "EPSG:4326", always_xy=True).transform(xx.ravel(), yy.ravel())
+    s = _kenda()
+    c = np.cos(np.deg2rad(46.8))
+    dist, near = cKDTree(np.c_[s["lon"] * c, s["lat"]]).query(np.c_[lon * c, lat])
+    return {"reg": _region_masks(lat, lon), "land": s["land"][near], "max_distance_km": float(dist.max() * 111.2)}
+
+
 def inca_window(t):
-    """Only complete windows: all 36 fields present, readable and finite in the regions."""
+    """precip/inca/* only with all 36 fields; precip/inca1/* also with exactly one missing or unreadable field."""
     from data_input.inca import INCA_VARIABLES, _read_analysis, analysis_file
 
     var = INCA_VARIABLES["TOT_PREC"]
     files = [analysis_file(INCA, var, s) for s in slots(t)]
-    absent = sum(not f.exists() for f in files)
-    if absent:
-        return {"n_absent": absent}
+    lost = [f.name for f in files if not f.exists()]
+    if len(lost) > 1:
+        return {"lost": lost}
     tot = 0.0
     for f in files:
-        da = _read_analysis(f, var.prefix)
+        da = _read_analysis(f, var.prefix) if f.name not in lost else None
         if da is None:
-            return {"n_absent": 0, "unreadable": str(f)}
+            lost = sorted({*lost, f.name})
+            continue
         if da.attrs["units"] != "mm/h":
             raise ValueError(f"{f}: units {da.attrs['units']}")
-        tot = tot + da.values.astype("f8") / 6.0
+        tot, x, y = tot + da.values.astype("f8"), da["x"].values, da["y"].values
+    if len(lost) > 1:
+        return {"lost": lost}
     if "i" not in _W:
-        from pyproj import Transformer
+        _W["i"] = _inca_masks(x, y)
+    m = _W["i"]
+    amount = tot.ravel() / (36 - len(lost)) * 6.0
+    if not all(np.isfinite(amount[k]).all() for k in m["reg"].values()):
+        raise ValueError(f"INCA {t}: non-finite values")
+    out = {"lost": lost}
+    for r, k in m["reg"].items():
+        out[f"precip/inca1/{r}"] = float(np.percentile(amount[k], 95))
+        if not lost:
+            out[f"precip/inca/{r}"] = out[f"precip/inca1/{r}"]
+            out[f"precip/incaland/{r}"] = float(np.percentile(amount[k & m["land"]], 95))
+    return out
 
-        x, y = np.meshgrid(da["x"].values, da["y"].values)
-        lon, lat = Transformer.from_crs("EPSG:21781", "EPSG:4326", always_xy=True).transform(x.ravel(), y.ravel())
-        _W["i"] = _region_masks(lat, lon)
-    f = tot.ravel()
-    if not all(np.isfinite(f[k]).all() for k in _W["i"].values()):
-        return {"n_absent": 0, "unreadable": f"NaN in window {t}"}
-    return {f"precip/inca/{r}": float(np.percentile(f[k], 95)) for r, k in _W["i"].items()} | \
-        {"n_nodes": {r: int(k.sum()) for r, k in _W["i"].items()}}
+
+def _inca_axes():
+    from data_input.inca import INCA_VARIABLES, _read_analysis, analysis_file
+
+    da = _read_analysis(analysis_file(INCA, INCA_VARIABLES["TOT_PREC"], datetime(2024, 1, 1)), "RR")
+    return da["x"].values, da["y"].values
 
 
 def _sha(p):
     return hashlib.sha256(Path(p).read_bytes()).hexdigest()
+
+
+def _mask_sha(m):
+    return hashlib.sha256(np.packbits(m.astype(bool)).tobytes()).hexdigest()
 
 
 def main(argv=None) -> int:
@@ -247,29 +354,16 @@ def main(argv=None) -> int:
         print({k: round(float(np.nanmax(v)), 2) for k, v in series.items()}, [c for c in chk if c is not None])
         return 0
 
-    rows = []
-    for k, x in series.items():
-        kind, sub, reg = k.split("/")
-        base = {"variable": "SP_10M" if kind == "wind" else "TOT_PREC6", "region": reg,
-                "in_spec": reg in SPEC_REGIONS or sub == "station"}
-        if kind == "wind":
-            n = 1 if sub == "station" else int(s["masks"][(sub, reg)].sum())
-            if n == 0:
-                continue
-            base |= {"truth": "KENDA-CH1 v1.0", "n_nodes": n,
-                     "role": {"le2000": "primary", "le1500": "sensitivity (1500 m)", "gt2000": "summits",
-                              "station": "summit station node"}[sub],
-                     "spatial_stat": {"le2000": "p99 SP_10M non-summit (<= 2000 m)", "le1500": "p99 SP_10M non-summit (<= 1500 m)",
-                                      "gt2000": "p99 SP_10M summits (> 2000 m)", "station": "SP_10M at nearest node"}[sub]}
-            floor = None
-        else:
-            n = int(s["reg"][reg].sum()) if sub == "kenda" else next(r["n_nodes"][reg] for r in inca if "n_nodes" in r)
-            base |= {"truth": "KENDA-CH1 v1.0" if sub == "kenda" else "INCA", "n_nodes": n,
-                     "role": "secondary" if sub == "kenda" else "primary", "spatial_stat": "p95 TOT_PREC6"}
-            floor = FLOOR_MM
-        rows.append(base | row(arr, x, floor))
+    x0, y0 = _inca_axes()
+    im = _inca_masks(x0, y0)
+    n_nodes = {f"wind/{m}/{r}": int(k.sum()) for (m, r), k in s["masks"].items()}
+    for r in REGIONS:
+        n_nodes |= {f"precip/kenda/{r}": int(s["reg"][r].sum()), f"precip/kendaland/{r}": int((s["reg"][r] & s["land"]).sum()),
+                    f"precip/inca/{r}": int(im["reg"][r].sum()), f"precip/inca1/{r}": int(im["reg"][r].sum()),
+                    f"precip/incaland/{r}": int((im["reg"][r] & im["land"]).sum())}
+    rows, nat, rule = summarise(arr, series, n_nodes)
 
-    bad = [(str(t), r) for t, r in zip(times, inca) if "n_nodes" not in r]
+    bad = [(str(t), r) for t, r in zip(times, inca) if r["lost"]]
     by_month = {}
     for t, _ in bad:
         by_month[t[:7]] = by_month.get(t[:7], 0) + 1
@@ -277,18 +371,31 @@ def main(argv=None) -> int:
     np.savez_compressed(npz, times=arr, **{k.replace("/", "__"): v for k, v in series.items()})
     chk = [c for c in chk if c is not None]
     rec = {
-        "status": "DRAFT: for review, not frozen", "definition": __doc__, "code_commit": commit, "code_dirty": dirty,
+        "status": "DRAFT: for review, not frozen", "supersedes": "draft e4d222e2 (board 1232)", "definition": __doc__, "code_commit": commit, "code_dirty": dirty,
         "script_sha256": _sha(__file__), "valid_times": [str(times[0]), str(times[-1])],
         "quantile_method": "numpy percentile (linear)", "exceedance": "series > quantile, and >= floor_mm for TOT_PREC6",
-        "sources": {"kenda": {"path": KENDA, "uuid": s["z"].attrs["uuid"]}, "inca": INCA, "regions": SHAPES,
+        "sources": {"kenda": {"path": KENDA, "uuid": s["z"].attrs["uuid"]}, "lsm": KENDA_IFS, "inca": INCA, "regions": SHAPES,
                     "shp_sha256": {r: _sha(f"{SHAPES}/{r}.shp") for r in REGIONS if r != "icon"}},
         "kenda_missing": sorted(str(t) for t in times if t in s["missing"]),
         "kenda_6h_vs_sum_1h_mm": {"windows_checked": len(chk), "max_abs_diff": max(chk)},
         "inca_windows": {"complete": len(times) - len(bad), "dropped": len(bad), "dropped_by_month": by_month,
-                         "dropped_unreadable_or_nan": [r["unreadable"] for _, r in bad if "unreadable" in r],
-                         "dropped_missing_1_slot": sum(r["n_absent"] == 1 for _, r in bad), "list": [t for t, _ in bad]},
-        "summit_stations": s["stations"], "series_file": {"path": str(npz.resolve()), "sha256": _sha(npz)}, "rows": rows}
-    a.out.write_text(json.dumps(rec, indent=1) + "\n")
+                         "dropped_missing_1_field": sum(len(r["lost"]) == 1 for _, r in bad),
+                         "list": {t: len(r["lost"]) for t, r in bad}},
+        "land_mask": {"field": "lsm >= 0.5", "source": KENDA_IFS,
+                      "kenda_sha256": _mask_sha(s["land"]), "kenda_n_land": int(s["land"].sum()), "kenda_n": int(s["land"].size),
+                      "inca_sha256": _mask_sha(im["land"]), "inca_n_land": int(im["land"].sum()), "inca_n": int(im["land"].size),
+                      "inca_regrid": "nearest KENDA node", "inca_max_distance_km": im["max_distance_km"],
+                      "sha256_of": "numpy.packbits of the mask in grid order (INCA: y, x as stored)"},
+        "rules": {
+            "inca_completeness": "a window counts only with all 36 fields; in the test period the same rule drops the "
+                                 "window for the truth and for both models alike",
+            "count": f">= {MIN_EVENTS} national declustered events per type and verdict set (432 #4, 1239/1244)",
+            "quantile": "p98 if the Apr-Dec pro-rata count is >= 30, else p97 if >= 30, else p97 and insufficient "
+                        "evidence expected; never below p97; the 10 mm floor stays",
+            "bootstrap": {"event-conditioned scores (peak ratio, hits, misses)": "cluster bootstrap over declustered national events",
+                          "all-init threshold scores (twCRPS, Brier, frequency bias, > 10/20 mm)": "7-day block bootstrap"}},
+        "quantile_choice": rule, "national_events": nat, "series_file": {"path": str(npz.resolve()), "sha256": _sha(npz)}, "rows": rows}
+    a.out.write_text(json.dumps(rec, indent=1, ensure_ascii=False) + "\n")
     print(f"wrote {a.out.resolve()} sha256 {_sha(a.out)} commit {commit}")
     return 0
 
