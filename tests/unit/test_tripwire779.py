@@ -12,6 +12,24 @@ from evalml.tripwire779 import EXIT, main
 N, G = 356, 4  # as 4 nodes: 4 groups x 89 samples x 4 ranks
 
 
+@pytest.fixture(autouse=True)
+def pushed(monkeypatch):
+    import evalml.crps_cells as cc
+
+    monkeypatch.setattr(cc, "check_commit", lambda c: {**c, "remote_branch": "x"})
+
+
+def test_dirty_or_unpushed_commit_refuses(tmp_path, monkeypatch, capsys):
+    import evalml.crps_cells as cc
+
+    def refuse(c):
+        raise cc.CellsError("evalml tree dirty")
+
+    monkeypatch.setattr(cc, "check_commit", refuse)
+    rc, r = _run(tmp_path, _base() * NOISE)
+    assert rc == EXIT["REFUSED"] and r is None and "dirty" in capsys.readouterr().err
+
+
 def _base(sd=0.0):
     day = np.random.default_rng(3).standard_normal(N // 4 + 1)
     return 0.1356 * (1 + sd * day[np.arange(N) // 4]) * (1 + 1e-4 * np.random.default_rng(0).standard_normal(N))

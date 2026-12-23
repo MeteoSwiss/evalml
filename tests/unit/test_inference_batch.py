@@ -141,6 +141,26 @@ def test_other_flags_or_another_submission_get_their_own_worker(slurm, monkeypat
     assert [_rec(d)["slurm_job"] for d in dirs] == ["1", "2", "3"]
 
 
+def test_inits_with_another_environment_never_share_a_worker(slurm, monkeypatch):
+    """A worker carries the environment of its first init (board 1416)."""
+    dirs = [_init(slurm, n, "echo ic=$IC_LABEL") for n in "abc"]
+    for d, ic in zip(dirs, ("raw", "raw", "zharm")):
+        monkeypatch.setenv("IC_LABEL", ic)
+        assert ib.main(_args(slurm, d)) == 0
+    assert [(d / "inference_job.out").read_text() for d in dirs] == ["ic=raw\n", "ic=raw\n", "ic=zharm\n"]
+    assert [_rec(d)["slurm_job"] for d in dirs] == ["1", "1", "2"]
+    assert len({_rec(d)["env_sha256_at_submit"] for d in dirs}) == 2
+
+
+def test_environment_values_are_never_written(slurm, monkeypatch):
+    monkeypatch.setenv("SOME_TOKEN", "s3cr3t-value-123")
+    d = _init(slurm, "a", "true")
+    assert ib.main(_args(slurm, d)) == 0
+    files = [f for f in [*(slurm / "spool").rglob("*"), *d.rglob("*")] if f.is_file()]
+    assert len(files) > 5 and not [f for f in files if "s3cr3t" in f.read_text()]
+    assert ib.env_sha256({"A": "1", "PWD": "x"}) == ib.env_sha256({"A": "1", "PWD": "y"}) != ib.env_sha256({"A": "2"})
+
+
 def _alive(root):
     """Worker jobs still running, by the stand-in's own squeue."""
     return [j for j in _jobs(root) if ib.job_state(j) in ib.ALIVE]

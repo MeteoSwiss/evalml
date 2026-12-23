@@ -275,9 +275,9 @@ def test_env_flags_without_a_venv_refuse(tmp_path):
 
 
 # --- inference batching and members (board 1406-1410) ---
-def _batch_cfg(tmp_path, batch, members=10):
+def _batch_cfg(tmp_path, batch, members=10, gpus=4):
     f = tmp_path / "b.yaml"
-    prof = "profile:\n  inference_batch: {inits_per_job: 2}\n" if batch else "profile: {}\n"
+    prof = "profile:\n  inference_batch: {inits_per_job: 2}\n  global_resources: {gpus: " + str(gpus) + "}\n" if batch else "profile: {}\n"
     f.write_text(prof + f"runs:\n  - forecaster:\n      checkpoint: /store_new/x.ckpt\n      ensemble: {{members: {members}, seed: 0}}\n")
     return f
 
@@ -288,7 +288,7 @@ def test_batching_is_reported_and_inits_are_still_counted(tmp_path, capsys, monk
     args = ["--expect-members", "10", "--check-dir", str(tmp_path / "chk"), str(_batch_cfg(tmp_path, True))]
     assert main(["--expect-inference", "3", *args], run=run, build=_build) == 0
     text = (tmp_path / "chk/submit_check.txt").read_text()
-    assert "up to 2 inits per Slurm job" in text and "3 inits need at least 2 Slurm jobs" in text and "members per run: [10]" in text
+    assert "up to 2 inits per Slurm job" in text and "at most 1 such job(s)" in text and "3 inits need at least 2 Slurm jobs" in text and "members per run: [10]" in text
     assert main(["--expect-inference", "2", *args], run=FakeRun(_plan(["202503030000", "202503031200", "202503040000"])), build=_build) == EXIT_REFUSED
 
 
@@ -305,3 +305,11 @@ def test_gate_rows_are_never_batched(tmp_path, capsys, monkeypatch):
     run = FakeRun(_plan(["202503030000"]))
     assert main(["--expect-inference", "1", "--gate", str(_batch_cfg(tmp_path, True))], run=run, build=_build) == EXIT_REFUSED
     assert run.calls == [] and "one init per job" in capsys.readouterr().err
+
+
+def test_more_than_one_batch_job_needs_the_flag(tmp_path, capsys, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    cfg, run = str(_batch_cfg(tmp_path, True, gpus=8)), FakeRun(_plan(["202503030000"]))
+    assert main(["--expect-inference", "1", cfg], run=run, build=_build) == EXIT_REFUSED and run.calls == []
+    assert "allows 2 batch jobs at once" in capsys.readouterr().err
+    assert main(["--expect-inference", "1", "--max-batch-jobs", "2", cfg], run=run, build=_build) == 0

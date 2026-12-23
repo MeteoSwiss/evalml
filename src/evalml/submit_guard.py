@@ -12,6 +12,7 @@ not planned.
    Every checkpoint under the project folder is also checked against its MANIFEST.json (sha256, size, run id, step;
    evalml.checkpoint_manifest, board 1303); the result goes to submit_check.txt like the env lines.
    With `profile.inference_batch` the report states the batching; --gate refuses it (gate rows stay one init per job).
+   At most --max-batch-jobs (default 1) of these Slurm jobs may run at once: refused if the config's GPU limit allows more.
    --expect-members N refuses unless every ensemble run in the config has N members.
 1. Builds the same snakemake command as `evalml experiment` (profile, --configfile, --cores,
    --latency-wait, target, extra args) and runs it first with --dry-run (job details on).
@@ -241,8 +242,15 @@ def batch_lines(cfg: dict, n_inits: int | None = None) -> list[str]:
     if not b:
         return ["inference batching: none, one Slurm job per init"]
     n = b["inits_per_job"]
-    return [f"inference batching: up to {n} inits per Slurm job, one process per member"
+    return [f"inference batching: up to {n} inits per Slurm job, one process per member; at most {batch_cap(cfg)} such job(s) in the queue at any time"
             + (f"; {n_inits} inits need at least {-(-n_inits // n)} Slurm jobs" if n_inits is not None else "")]
+
+
+def batch_cap(cfg: dict) -> int:
+    """Most batch Slurm jobs at once, as the rule computes it: global GPU limit // GPUs per job (one per member, at most 4)."""
+    gpus = int((((cfg.get("profile") or {}).get("global_resources")) or {}).get("gpus") or 1)
+    per_job = min(min((m or 1 for m in config_members(cfg)), default=1), 4)
+    return max(1, gpus // per_job)
 
 
 def config_members(cfg: dict) -> list:
@@ -272,6 +280,7 @@ def main(argv: list[str] | None = None, run=subprocess.run, build=build_command,
                     help="env_sha256 the config's inference_venv must have; required while no venv_check.json records it")
     ap.add_argument("--gate", action="store_true", help="also compare with the frozen gate record")
     ap.add_argument("--frozen", type=Path, default=None, help="with --gate: record path (default eval/diag/gate_frozen.json)")
+    ap.add_argument("--max-batch-jobs", type=int, default=1, metavar="N", help="with inference batching: most Slurm jobs at once")
     ap.add_argument("--expect-members", type=int, default=None, metavar="N", help="ensemble size every run must have")
     ap.add_argument("--target", default="experiment_all")
     ap.add_argument("--cores", type=int, default=4)
@@ -312,6 +321,9 @@ def main(argv: list[str] | None = None, run=subprocess.run, build=build_command,
         return EXIT_REFUSED
     if a.gate and (cfg.get("profile") or {}).get("inference_batch"):
         print("REFUSED: --gate with profile.inference_batch: gate rows run one init per job", file=sys.stderr)
+        return EXIT_REFUSED
+    if (cfg.get("profile") or {}).get("inference_batch") and batch_cap(cfg) > a.max_batch_jobs:
+        print(f"REFUSED: the config allows {batch_cap(cfg)} batch jobs at once, --max-batch-jobs is {a.max_batch_jobs}", file=sys.stderr)
         return EXIT_REFUSED
     members = config_members(cfg)
     if a.expect_members is not None and (not members or set(members) != {a.expect_members}):

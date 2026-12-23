@@ -14,6 +14,9 @@ the same command and seed.
 - An init that a worker ended without taking (idle, full, short of time) goes to a new worker: it never ran.
 - If the worker job dies (scancel, time limit, node failure), the init it was running, or that waited for it, fails;
   finished inits are kept. Nothing is resubmitted here.
+- A worker has the environment of the init that opened it, so inits share one only if their whole environment is the
+  same (shell bookkeeping aside); otherwise they get their own. Only a sha256 of it is stored, never the values: the
+  environment can hold credentials (board 1416).
 - At most --max-jobs worker jobs (default 1) exist per spool folder at any time, over all submissions and flags: before a
   new one is submitted, every earlier one must have left the queue. An idle worker of an earlier submission is told
   to end. The rule passes global_resources.gpus // GPUs per job, the bound snakemake keeps for unbatched jobs.
@@ -41,8 +44,15 @@ RESERVE_MIN = 10  # a worker takes no further init with less than this left
 POLL_S = 3.0
 
 
+ENV_IGNORED = {"PWD", "OLDPWD", "SHLVL", "_"}  # differ per folder or shell; each init's script sets its own folder
+
+
 class BatchError(RuntimeError):
     pass
+
+
+def env_sha256(env: dict) -> str:
+    return hashlib.sha256("\0".join(f"{k}={env[k]}" for k in sorted(env) if k not in ENV_IGNORED).encode(errors="surrogateescape")).hexdigest()
 
 
 def job_state(job: str) -> str | None:
@@ -164,8 +174,9 @@ def wait(s: Path, item: str, label: str) -> list[str] | None:
 
 
 def run(a: argparse.Namespace) -> int:
-    # workers are shared only between inits with the same Slurm flags and the same guarded submission
-    key = hashlib.sha256(json.dumps([a.flags, a.inits_per_job, a.runtime_min, os.environ.get("EVALML_SUBMIT_CHECK", "")]).encode()).hexdigest()[:12]
+    # workers are shared only between inits with the same Slurm flags and the same environment
+    env = env_sha256(dict(os.environ))
+    key = hashlib.sha256(json.dumps([a.flags, a.inits_per_job, a.runtime_min, env]).encode()).hexdigest()[:12]
     for _ in range(20):
         s, item = enqueue(Path(a.spool) / key, a)
         got = wait(s, item, a.label)
@@ -178,7 +189,7 @@ def run(a: argparse.Namespace) -> int:
     job = json.loads((s / "session.json").read_text())["slurm_job"]
     a.item.with_name("inference_batch.json").write_text(json.dumps({
         "label": a.label, "slurm_job": job, "position_in_job": position, "inits_per_job": a.inits_per_job, "node": node,
-        "start_unix": t0, "end_unix": t1, "seconds": t1 - t0, "rc": rc, "session": str(s)}, indent=1) + "\n")
+        "start_unix": t0, "end_unix": t1, "seconds": t1 - t0, "rc": rc, "env_sha256_at_submit": env, "session": str(s)}, indent=1) + "\n")
     print(f"{a.label}: {'done' if rc == 0 else 'FAILED'} rc {rc}, worker job {job}, init {position} of the job, {t1 - t0}s", flush=True)
     return rc
 

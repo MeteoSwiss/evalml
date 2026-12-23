@@ -12,6 +12,7 @@ the same samples (index and date), n_groups, sample -> group assignment, noise s
 A sanity block comes first: a mean ratio >= 2 or <= 0.5, or bit-identical losses (the checkpoint was then not loaded),
 gives STOP-AND-LOOK and no verdict. The writer's own `global_step` is reported, not judged: a validate-only job may
 not restore it.
+Refuses unless evalml is a clean tree at a commit on GitHub's crps-improve/eval-harness, like crps_cells (board 1416).
 --path-check-job compares a step-0 validation made through the validate-job path (tag step0v) with step 0 itself; it
 is evaluated only on TRIGGERED and never changes the status.
 
@@ -201,6 +202,7 @@ def report(r: dict) -> str:
 
 
 def main(argv=None) -> int:
+    from evalml.crps_cells import CellsError, check_commit
     from evalml.gate import evalml_commit
 
     ap = argparse.ArgumentParser(prog="evalml.tripwire779", description=__doc__.split("\n\n")[0])
@@ -217,15 +219,15 @@ def main(argv=None) -> int:
         print(f"REFUSED: {a.out} exists", file=sys.stderr)
         return EXIT["REFUSED"]
     try:
+        commit = check_commit(evalml_commit())
         r = evaluate(a.dir, a.step0_job, a.step1000_job, a.path_check_job)
-    except (TripwireError, OSError) as e:
+    except (TripwireError, CellsError, OSError) as e:
         print(f"REFUSED: {e}", file=sys.stderr)
         return EXIT["REFUSED"]
-    r |= {"dir": str(a.dir.resolve()), "evalml": evalml_commit(), "created": datetime.now().astimezone().isoformat(timespec="seconds")}
+    r |= {"dir": str(a.dir.resolve()), "evalml": commit, "created": datetime.now().astimezone().isoformat(timespec="seconds")}
     a.out.write_text(json.dumps(r, indent=1) + "\n")
     print(report(r))
-    print(f"wrote {a.out} sha256 {hashlib.sha256(a.out.read_bytes()).hexdigest()}  evalml {r['evalml']['commit'][:12]}"
-          f"{' DIRTY' if r['evalml']['dirty'] else ''}")
+    print(f"wrote {a.out} sha256 {hashlib.sha256(a.out.read_bytes()).hexdigest()}  evalml {commit['commit'][:12]} on {commit['remote_branch']}")
     return EXIT[r["status"]]
 
 
