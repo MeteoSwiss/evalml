@@ -3,7 +3,9 @@
 Training writes `<PROJECT>/checkpoints/<run_name>/<label>/MANIFEST.json` (label 1k, 2k, 3k, 5k, last) as the last act of
 saving a milestone: {run_id, step, label, files: {name: {sha256, bytes}}}. Every checkpoint of a config that lies under
 PROJECT must be an inference checkpoint listed there, with the same size and sha256, and its own metadata must carry the
-manifest's run id and step; the label must fit the step and the folder. Anything missing or different refuses, so a
+manifest's run id and step; the label must fit the step and the folder. A manifest that
+training rebuilt after a crash (status other than "written") hashed the file only afterwards, so its sha256 does not
+prove that the save finished: then every member of the checkpoint zip must also pass its CRC. Anything missing or different refuses, so a
 half-written file or a milestone without a manifest cannot be evaluated. Checkpoints elsewhere are not covered (they
 are reported as such). `submit_guard` runs this for every submission; there is no flag to forget.
 """
@@ -13,6 +15,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import zipfile
 from pathlib import Path
 
 from evalml.checkpoint_denylist import identity, read_checkpoint_metadata, sha256_file
@@ -60,7 +63,7 @@ def verify(path: Path, project: Path = PROJECT) -> dict:
     try:
         man = json.loads(manf.read_text())
         run_id, step, label, files = man["run_id"], man["step"], man["label"], man["files"]
-        entry = files.get(path.name)
+        entry, status = files.get(path.name), man.get("status", "written")
         want = (entry["sha256"], entry["bytes"]) if entry is not None else None
     except (ValueError, KeyError, TypeError, AttributeError) as e:
         refuse(f"MANIFEST.json unreadable or incomplete ({type(e).__name__}: {e})")
@@ -78,13 +81,17 @@ def verify(path: Path, project: Path = PROJECT) -> dict:
     if sha != want[0]:
         refuse(f"sha256 {sha}, MANIFEST.json says {want[0]}")
     try:
+        if status != "written":
+            with zipfile.ZipFile(path) as z:
+                if (broken := z.testzip()) is not None:
+                    raise ValueError(f"CRC error in {broken}")
         meta = read_checkpoint_metadata(path)
     except Exception as e:  # noqa: BLE001 - zip/JSON errors of any kind mean the same here
         refuse(f"metadata unreadable ({type(e).__name__}: {e})")
     have = (identity(meta)["run_id"], (meta.get("training") or {}).get("global_step"))
     if have != (run_id, step):
         refuse(f"metadata run_id, step {have}, MANIFEST.json says {(run_id, step)}")
-    return {"path": str(path), "sha256": sha, "run_id": run_id, "step": step, "label": label,
+    return {"path": str(path), "sha256": sha, "run_id": run_id, "step": step, "label": label, "status": status,
             "manifest": str(manf), "manifest_sha256": sha256_file(manf)}
 
 
@@ -97,6 +104,6 @@ def check_config(cfg: dict, project: Path = PROJECT) -> list[str]:
             lines.append(f"checkpoint {c}: outside {project}, no manifest expected")
             continue
         r = verify(real, root)
-        lines.append(f"checkpoint {c}: sha256={r['sha256']} run_id={r['run_id']} step={r['step']} equals {r['manifest']} "
+        lines.append(f"checkpoint {c}: sha256={r['sha256']} run_id={r['run_id']} step={r['step']} status={r['status']} equals {r['manifest']} "
                      f"(sha256 {r['manifest_sha256']}) and the file's own metadata")
     return lines or ["checkpoint check: no checkpoint in the config"]

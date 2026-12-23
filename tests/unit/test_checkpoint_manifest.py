@@ -67,6 +67,20 @@ def test_changed_truncated_or_missing_files_refuse(tmp_path):
         cm.verify(f, tmp_path)
 
 
+def test_rebuilt_manifest_needs_an_intact_zip(tmp_path):
+    f = _milestone(tmp_path, status="recovered-at-setup")
+    assert cm.verify(f, tmp_path)["status"] == "recovered-at-setup"
+    assert "status=recovered-at-setup" in cm.check_config(_cfg(f), tmp_path)[0]
+    data = bytearray(f.read_bytes())
+    data[data.index(b"r1")] ^= 1  # a damaged payload that the rebuilt manifest hashed as it was
+    f.write_bytes(data)
+    man = json.loads((f.parent / "MANIFEST.json").read_text())
+    man["files"][NAME]["sha256"] = hashlib.sha256(bytes(data)).hexdigest()
+    (f.parent / "MANIFEST.json").write_text(json.dumps(man))
+    with pytest.raises(CheckpointManifestError, match="CRC error"):
+        cm.verify(f, tmp_path)
+
+
 def test_other_places_names_and_links_refuse(tmp_path):
     f = _milestone(tmp_path)
     for bad, match in ((tmp_path / "ws/output/checkpoint/r1/inference-last.ckpt", "not at"), (f.with_name(NAME + ".tmp"), "not an inference"),
@@ -90,7 +104,7 @@ def test_submit_guard_checks_before_the_dry_run(tmp_path, monkeypatch, capsys):
     run = FakeRun(_plan(["202503031200"]))
     monkeypatch.chdir(tmp_path)
     assert main(args, run=run, build=_build) == 0 and len(run.submitted) == 1
-    assert "run_id=r1 step=1000" in (tmp_path / "chk/submit_check.txt").read_text()
+    assert "run_id=r1 step=1000 status=written" in (tmp_path / "chk/submit_check.txt").read_text()
     (f.parent / "MANIFEST.json").unlink()
     run = FakeRun(_plan(["202503031200"]))
     assert main(args, run=run, build=_build) == EXIT_REFUSED and run.calls == []
