@@ -67,10 +67,11 @@ def test_changed_truncated_or_missing_files_refuse(tmp_path):
         cm.verify(f, tmp_path)
 
 
-def test_rebuilt_manifest_needs_an_intact_zip(tmp_path):
-    f = _milestone(tmp_path, status="recovered-at-setup")
-    assert cm.verify(f, tmp_path)["status"] == "recovered-at-setup"
-    assert "status=recovered-at-setup" in cm.check_config(_cfg(f), tmp_path)[0]
+@pytest.mark.parametrize("status", ["recovered-at-setup", "written", None])
+def test_damaged_zip_refuses_whatever_the_status(tmp_path, status):
+    f = _milestone(tmp_path, **({"status": status} if status else {}))
+    assert cm.verify(f, tmp_path)["status"] == (status or "not recorded")
+    assert f"status={status or 'not recorded'}" in cm.check_config(_cfg(f), tmp_path)[0]
     data = bytearray(f.read_bytes())
     data[data.index(b"r1")] ^= 1  # a damaged payload that the rebuilt manifest hashed as it was
     f.write_bytes(data)
@@ -104,7 +105,7 @@ def test_submit_guard_checks_before_the_dry_run(tmp_path, monkeypatch, capsys):
     run = FakeRun(_plan(["202503031200"]))
     monkeypatch.chdir(tmp_path)
     assert main(args, run=run, build=_build) == 0 and len(run.submitted) == 1
-    assert "run_id=r1 step=1000 status=written" in (tmp_path / "chk/submit_check.txt").read_text()
+    assert "run_id=r1 step=1000 status=not recorded" in (tmp_path / "chk/submit_check.txt").read_text()
     (f.parent / "MANIFEST.json").unlink()
     run = FakeRun(_plan(["202503031200"]))
     assert main(args, run=run, build=_build) == EXIT_REFUSED and run.calls == []
