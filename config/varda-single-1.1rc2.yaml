@@ -1,0 +1,145 @@
+# yaml-language-server: $schema=../workflow/tools/config.schema.json
+description: |
+  Varda-single 1.1rc1.2 (brisk-squall) evaluated against Varda-single 1.0 (forecaster only) and ICON baselines.
+
+dates:
+  start: 2025-04-01T00:00
+  end: 2025-12-31T18:00 # dataset with clouds only covers 2025
+  frequency: 90h
+
+runs:
+  -  forecaster:
+      label: Varda-single-1.1rc2
+      checkpoint: brisk-squall
+      config: resources/inference/configs/sgm-multidataset-forecaster-global-ich1-oper-clouds.yaml
+      steps: 0/240/6
+      extra_requirements:
+        - anemoi-datasets==0.5.35
+  -  forecaster:
+      label: Varda-single-1.0
+      checkpoint: soft-trough
+      config: resources/inference/configs/sgm-multidataset-forecaster-global-ich1-oper.yaml
+      steps: 0/240/6
+      extra_requirements:
+        - anemoi-datasets==0.5.35
+  - forecaster:
+      checkpoint: https://huggingface.co/ecmwf/aifs-single-1.1/resolve/main/aifs-single-mse-1.1.ckpt
+      label: AIFS-single-1.1
+      steps: 0/240/6
+      config: resources/inference/configs/aifs-single-forecaster.yaml
+      extra_requirements:
+        - torch-geometric==2.4.0
+        - anemoi-inference==0.6.3
+        - anemoi-models==0.5.0
+        - anemoi-datasets==0.5.35
+        - https://github.com/Dao-AILab/flash-attention/releases/download/v2.7.4.post1/flash_attn-2.7.4.post1+cu12torch2.6cxx11abiFALSE-cp312-cp312-linux_x86_64.whl
+      disable_local_eccodes_definitions: true
+  - baseline:
+      label: ICON-CH1-CTRL
+      root: /store_new/mch/msopr/osm/ICON-CH1-EPS
+      steps: 0/33/6
+      member: control
+  - baseline:
+      label: ICON-CH2-CTRL
+      root: /store_new/mch/msopr/osm/ICON-CH2-EPS
+      steps: 0/120/6
+      member: control
+  # - baseline:
+  #     label: ICON-CH1-EPS mean
+  #     root: /store_new/mch/msopr/osm/ICON-CH1-EPS
+  #     steps: 0/33/6
+  #     member: mean
+  # - baseline:
+  #     label: ICON-CH2-EPS mean
+  #     root: /store_new/mch/msopr/osm/ICON-CH2-EPS
+  #     steps: 0/120/6
+  #     member: mean
+
+truth:
+  label: KENDA-CH1
+  root: /store_new/mch/msopr/ml/datasets/mch-ich1-1km-2024-2026-1h-pl13-v2.0.zarr
+
+experiment:
+  params:
+    - T_2M
+    - TD_2M
+    - SP_10M
+    - DD_10M
+    - TOT_PREC6
+    - RELHUM_2M
+    - PMSL
+    - CLCT
+    - CLCL
+    - T_G
+    - DD_10M
+    - T_850
+    - SP_850
+    - QV_700
+    - U_500
+    - V_500
+    - GP_500
+  stratification:
+    regions:
+      - icon
+      - tiefelagen
+      - berge
+    root: /scratch/mch/bhendj/regions/Prognoseregionen_LV95_20220517
+  thresholds:
+    TOT_PREC6:
+      gt: [0.0, 0.1, 5, 10, 20, 50]
+    SP_10M:
+      gt: [2.5, 5.0, 10.0]
+    T_2M:
+      lt: [273.15]
+      gt: [288.15, 298.15]
+  dashboard:
+    stratification:
+      - region
+      # - init_hour
+      # - season
+  scorecards:
+    enabled: true
+    sections:
+      short_range:
+        baseline: Varda-single-1.0
+        lead_times: "6/33/6"
+        stratification: region
+        variables:
+          - "T_2M:RMSE,R2,ETS"
+          - "SP_10M:RMSE,R2,ETS"
+          - "RELHUM_2M:RMSE,R2"
+          - "TOT_PREC6:RMSE,R2,ETS"
+      medium_range:
+        baseline: Varda-single-1.0
+        lead_times: "24/240/24"
+        stratification: region
+        variables:
+          - "T_2M:RMSE,R2,ETS"
+          - "SP_10M:RMSE,R2,ETS"
+          - "RELHUM_2M:RMSE,R2"
+          - "TOT_PREC6:RMSE,R2,ETS"
+  scoremaps:
+    enabled: false
+    leadtimes: [6, 24]
+    params: ["T_2M", "SP_10M", "TOT_PREC6", "PMSL"]
+    scores: ["BIAS", "RMSE"]
+    seasons: ["all", "DJF", "MAM", "JJA", "SON"]
+    # score maps loop over all reference times: skip the ensemble means, the 1h
+    # downscaler and the other models; the paper shows the 6h forecaster vs ICON-CH1
+    # participants: ["Varda-single", "ICON-CH1-CTRL"]
+
+locations:
+  output_root: output/
+
+profile:
+  executor: slurm
+  global_resources:
+    gpus: 16
+  default_resources:
+    slurm_partition: "postproc"
+    cpus_per_task: 1
+    mem_mb_per_cpu: 1800
+    runtime: "1h"
+    gpus: 0
+    slurm_account: s83
+  jobs: 20
