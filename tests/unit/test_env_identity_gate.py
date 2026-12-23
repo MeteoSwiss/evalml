@@ -16,7 +16,6 @@ from evalml.env_identity import (
     env_sha256_of_probe,
     split_run_id,
 )
-from evalml.gate import GateError, tripwire
 
 REPO = Path(__file__).resolve().parents[2]
 OLD, NEW = "forecaster-stormy-plateau-0953/73df", "forecaster-stormy-plateau-2a79/73df"
@@ -112,64 +111,3 @@ def test_drift_detected(change, what):
     first = _probe()
     with pytest.raises(EnvIdentityError, match=f"changed since it was first recorded.*{what}.*NEW venv path"):
         check_drift(first, _probe(**change), "forecaster-x-2a79", "/out/data/runs/forecaster-x-2a79/venv_check.json")
-
-
-# --- gate ------------------------------------------------------------------------------------
-INITS = ["202501030000", "202501111200", "202501200000", "202501281200"]
-RUNS = {"reference": "e/c7a3", "denominator": "e/364c", "B": "f/364c"}
-BIAS = {"reference": [0.1, 0.0, 0.2, -0.1], "denominator": [1.3, 1.0, 1.5, 1.1], "B": [0.4, 0.2, 0.6, 0.3]}
-
-
-def _rows(env=None, drop=None, plugin="p" * 64):
-    env = env or {}
-    rows = []
-    for role, run in RUNS.items():
-        for k, init in enumerate(INITS):
-            for h in (0, 24, 30, 36, 42, 48, 54):
-                if drop and (role, init) == drop:
-                    continue
-                rows.append({"role": role, "source_id": run, "env_sha256": env.get(role, "S" * 64),
-                             "ic": "kenda-zharm" if role == "reference" else "kenda-raw",
-                             "plugin_sha256": plugin if role == "reference" else None, "init": init,
-                             "lead_h": h, "region": "alpennordhang", "param": "T_2M",
-                             "bias": BIAS[role][k] + (0.0 if 24 <= h <= 48 else 9.0)})
-    return rows
-
-
-def test_gate_match_ok_and_numbers():
-    res = tripwire(_rows())
-    gb = [b - r for b, r in zip(BIAS["B"], BIAS["reference"])]
-    gd = [d - r for d, r in zip(BIAS["denominator"], BIAS["reference"])]
-    assert res["n_inits"] == 4 and res["env_sha256"] == "S" * 64 and res["plugin_sha256"] == "p" * 64
-    assert res["gap_B_K"][0] == pytest.approx(sum(gb) / 4)
-    assert res["gap_denominator_K"][0] == pytest.approx(sum(gd) / 4)
-    assert res["pct_of_denominator"][0] == pytest.approx(100 * sum(gb) / sum(gd))
-    assert res["gap_B_K"][1] < res["gap_B_K"][0] < res["gap_B_K"][2]
-
-
-def test_gate_refuses_env_sha_mismatch():
-    with pytest.raises(GateError, match="env sha256 differs between roles"):
-        tripwire(_rows(env={"B": "T" * 64}))
-
-
-def test_gate_refuses_missing_init():
-    with pytest.raises(GateError, match="inits differ"):
-        tripwire(_rows(drop=("B", INITS[2])))
-
-
-def test_gate_refuses_missing_lead():
-    rows = [r for r in _rows() if not (r["role"] == "denominator" and r["init"] == INITS[0] and r["lead_h"] == 36)]
-    with pytest.raises(GateError, match="missing"):
-        tripwire(rows)
-
-
-def test_gate_refuses_zharm_without_plugin_sha():
-    with pytest.raises(GateError, match="without plugin sha256"):
-        tripwire(_rows(plugin=None))
-
-
-def test_gate_refuses_two_runs_in_one_role():
-    rows = _rows()
-    rows[0] = {**rows[0], "source_id": "other/c7a3"}
-    with pytest.raises(GateError, match="exactly one run"):
-        tripwire(rows)

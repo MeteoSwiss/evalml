@@ -61,6 +61,7 @@ def _build(configfile, target, cores, extra):
 @pytest.fixture(autouse=True)
 def _cwd(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
+    (tmp_path / "cfg.yaml").write_text("{}\n")
 
 
 def _main(args, dry_text):
@@ -178,3 +179,96 @@ def test_plan_only_never_submits(tmp_path):
     (log,) = (tmp_path / "output/provenance/submit_checks").glob("*_cfg.txt")
     assert "plan only, NOT submitted" in log.read_text()
     assert _main(["--plan-only", "--expect-inference", "2"], _plan(["202503031200"]))[0] == EXIT_REFUSED
+
+
+# --- env_sha256 before the dry-run (board 1155/1157/1211) ---
+ENV_A, ENV_B = "a" * 64, "b" * 64
+
+
+def _env_main(tmp_path, args, *, have=ENV_A, recorded=None, frozen=None, venv=True, extra_local=()):
+    import hashlib
+    import json
+
+    v, d = tmp_path / "v", tmp_path / "local"
+    d.mkdir(exist_ok=True)
+    plug, harm = d / "vci_anemoi_inference.py", d / "vci_harmonise.py"
+    run = {"forecaster": {"inference_venv": str(v)}} if venv else {"forecaster": {}}
+    (tmp_path / "cfg.yaml").write_text(json.dumps({"runs": [run], "canonical_plugin_dir": str(d)}))
+    for i, (path, sha) in enumerate(recorded or []):
+        f = tmp_path / f"output/data/runs/env-{i}/venv_check.json"
+        f.parent.mkdir(parents=True)
+        f.write_text(json.dumps({"venv": str(path or v), "env_sha256": sha}))
+    if frozen:
+        data = json.dumps({"env_sha256": frozen})
+        (tmp_path / "frozen.json").write_text(data)
+        (tmp_path / "frozen.json.sha256").write_text(hashlib.sha256(data.encode()).hexdigest() + "  frozen.json\n")
+
+    def probe(venv_path):
+        return {"venv": venv_path, "env_sha256": have, "retired_installed": [], "vci_harmonise_sha256": "c" * 64,
+                "vci_harmonise_file": str(harm), "local_modules_error": None,
+                "entry_points": [{"value": "vci_anemoi_inference:TestZHarmInput", "file": str(plug)}],
+                "local_modules": {"vci_anemoi_inference": str(plug), "vci_harmonise": str(harm),
+                                  **{n: str(d / f"{n}.py") for n in extra_local}}}
+
+    fr = FakeRun(_plan(["202503031200"]))
+    rc = main(["--expect-inference", "1", *args, "cfg.yaml"], run=fr, build=_build, probe=probe)
+    return rc, fr
+
+
+def _refused_before_dry_run(res):
+    rc, fr = res
+    return rc == EXIT_REFUSED and fr.calls == []
+
+
+def test_env_equal_to_record_submits_and_is_logged(tmp_path, capsys):
+    rc, fr = _env_main(tmp_path, [], recorded=[(None, ENV_A)])
+    assert rc == 0 and len(fr.submitted) == 1
+    assert f"env_sha256={ENV_A}" in capsys.readouterr().out
+    txt = (tmp_path / "output/results/20261223_x_ab12/provenance/submit_check.txt").read_text()
+    assert f"env_sha256={ENV_A}" in txt and "seeded" not in txt
+
+
+def test_env_differing_from_any_record_refuses(tmp_path, capsys):
+    assert _refused_before_dry_run(_env_main(tmp_path, [], recorded=[(None, ENV_A), (None, ENV_B)]))
+    assert "differs from" in capsys.readouterr().err
+
+
+def test_env_without_record_refuses_unless_expected(tmp_path, capsys):
+    other = [("/some/other/venv", ENV_B)]  # another venv's record is no reference
+    assert _refused_before_dry_run(_env_main(tmp_path, [], recorded=other))
+    assert "--expect-env-sha256" in capsys.readouterr().err
+    rc, fr = _env_main(tmp_path, ["--expect-env-sha256", ENV_A])
+    assert rc == 0 and len(fr.submitted) == 1
+    assert "seeded by --expect-env-sha256" in capsys.readouterr().out
+
+
+def test_expected_env_must_match_even_with_a_record(tmp_path):
+    assert _refused_before_dry_run(_env_main(tmp_path, ["--expect-env-sha256", ENV_B], recorded=[(None, ENV_A)]))
+
+
+def test_expected_env_must_be_a_full_sha(tmp_path):
+    assert _refused_before_dry_run(_env_main(tmp_path, ["--expect-env-sha256", ENV_A[:12]], recorded=[(None, ENV_A)]))
+
+
+def test_gate_env_compared_with_frozen(tmp_path):
+    args = ["--gate", "--frozen", str(tmp_path / "frozen.json")]
+    assert _refused_before_dry_run(_env_main(tmp_path, args, recorded=[(None, ENV_A)], frozen=ENV_B))
+    rc, fr = _env_main(tmp_path, args, frozen=ENV_A)
+    assert rc == 0 and len(fr.submitted) == 1
+
+
+def test_gate_without_or_with_edited_frozen_refuses(tmp_path):
+    args = ["--gate", "--frozen", str(tmp_path / "frozen.json")]
+    assert _refused_before_dry_run(_env_main(tmp_path, args, recorded=[(None, ENV_A)]))
+    (tmp_path / "frozen.json").write_text("{}")
+    (tmp_path / "frozen.json.sha256").write_text("0" * 64 + "  frozen.json\n")
+    assert _refused_before_dry_run(_env_main(tmp_path, args))
+
+
+def test_unhashed_local_module_refuses_before_dry_run(tmp_path):
+    assert _refused_before_dry_run(_env_main(tmp_path, [], recorded=[(None, ENV_A)], extra_local=["run_guard"]))
+
+
+def test_env_flags_without_a_venv_refuse(tmp_path):
+    assert _refused_before_dry_run(_env_main(tmp_path, ["--expect-env-sha256", ENV_A], venv=False))
+    assert _refused_before_dry_run(_env_main(tmp_path, ["--gate"], venv=False))

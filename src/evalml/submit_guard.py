@@ -2,8 +2,13 @@
 not planned.
 
     python -m evalml.submit_guard (--expect-inference N | --expect-inits IDS|@FILE)
-        [--target experiment_all] [--cores 4] [--force-label TEXT] CONFIGFILE [-- EXTRA_SNAKEMAKE_ARGS ...]
+        [--expect-env-sha256 SHA] [--gate [--frozen FILE]]
+        [--target experiment_all] [--cores 4] CONFIGFILE [-- EXTRA_SNAKEMAKE_ARGS ...]
 
+0. Before the dry-run (board 1155/1157): probes every `inference_venv` in the config, prints its env_sha256 and
+   refuses (exit 3) if the plugin guard fails or the sha differs from any recorded venv_check.json of that venv,
+   from --expect-env-sha256, or (with --gate) from the frozen gate record. With nothing to compare with (first use
+   of a venv), it refuses unless --expect-env-sha256 is given (board 1210/1211).
 1. Builds the same snakemake command as `evalml experiment` (profile, --configfile, --cores,
    --latency-wait, target, extra args) and runs it first with --dry-run (job details on).
 2. Parses every job block of the dry-run; the inference jobs are `inference_execute` and any other
@@ -21,6 +26,7 @@ not planned.
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import re
 import shlex
@@ -28,6 +34,8 @@ import subprocess
 import sys
 from datetime import datetime
 from pathlib import Path
+
+import yaml
 
 EXIT_REFUSED = 3
 ALWAYS_INFERENCE = {"inference_execute"}
@@ -162,6 +170,68 @@ def results_dir(jobs: list[dict]) -> Path | None:
     return None
 
 
+class EnvCheckError(RuntimeError):
+    pass
+
+
+def config_venvs(node) -> set[str]:
+    """Every `inference_venv` value anywhere in the config."""
+    if isinstance(node, dict):
+        own = {str(node["inference_venv"])} if node.get("inference_venv") else set()
+        return own.union(*(config_venvs(v) for v in node.values()))
+    if isinstance(node, list):
+        return set().union(*(config_venvs(v) for v in node))
+    return set()
+
+
+def recorded_env_shas(out_root: Path, venv: str) -> dict[str, str]:
+    """{venv_check.json path: env_sha256} of every env id recorded for this venv."""
+    from evalml.env_identity import env_sha256_of_probe
+
+    out = {}
+    for f in sorted((out_root / "data/runs").glob("*/venv_check.json")):
+        rec = json.loads(f.read_text())
+        if os.path.realpath(rec.get("venv_realpath") or rec.get("venv") or "") == os.path.realpath(venv):
+            out[str(f)] = rec.get("env_sha256") or env_sha256_of_probe(rec)
+    return out
+
+
+def check_envs(cfg: dict, expect: str | None, frozen: Path | None, probe) -> list[str]:
+    """Report lines; EnvCheckError on any mismatch, or when a venv has nothing to be compared with."""
+    from evalml.gate import load_frozen
+    from evalml.plugin_guard import DEFAULT_CANONICAL_DIR, validate
+
+    venvs = sorted(config_venvs(cfg))
+    if expect is not None and not re.fullmatch(r"[0-9a-f]{64}", expect):
+        raise EnvCheckError(f"--expect-env-sha256 {expect!r} is not a full sha256")
+    if not venvs:
+        if expect is not None or frozen is not None:
+            raise EnvCheckError("--expect-env-sha256/--gate given, but the config has no inference_venv")
+        return ["env check: no inference_venv in the config"]
+    if expect is not None and len(venvs) > 1:
+        raise EnvCheckError(f"--expect-env-sha256 is ambiguous: the config has {len(venvs)} venvs {venvs}")
+    out_root = Path((cfg.get("locations") or {}).get("output_root") or "output")
+    gate = {f"frozen gate {frozen}": load_frozen(frozen)["env_sha256"]} if frozen is not None else {}
+    lines = []
+    for venv in venvs:
+        rep = probe(venv)
+        validate(rep, cfg.get("canonical_plugin_dir") or DEFAULT_CANONICAL_DIR)
+        have = rep["env_sha256"]
+        lines.append(f"env_sha256={have}  venv={venv}")
+        records = recorded_env_shas(out_root, venv)
+        refs = {**records, **gate, **({"--expect-env-sha256": expect} if expect else {})}
+        if not refs:
+            raise EnvCheckError(f"{venv}: env_sha256={have}, but no venv_check.json records it yet; pass the agreed "
+                                f"value with --expect-env-sha256 to seed the first record")
+        bad = {k: v for k, v in refs.items() if v != have}
+        if bad:
+            raise EnvCheckError(f"{venv}: env_sha256={have} differs from {bad}")
+        lines += [f"  equals {k}" for k in refs]
+        if not records:
+            lines.append("  no venv_check.json for this venv yet: first record seeded by " + ", ".join(refs))
+    return lines
+
+
 def build_command(configfile: Path, target: str, cores: int, extra: list[str]) -> list[str]:
     from evalml.cli import _base_snakemake_command, load_yaml
     from evalml.config import ConfigModel
@@ -170,7 +240,7 @@ def build_command(configfile: Path, target: str, cores: int, extra: list[str]) -
     return _base_snakemake_command(config, configfile, cores) + [target] + list(extra)
 
 
-def main(argv: list[str] | None = None, run=subprocess.run, build=build_command) -> int:
+def main(argv: list[str] | None = None, run=subprocess.run, build=build_command, probe=None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     extra: list[str] = []
     if "--" in argv:
@@ -180,6 +250,10 @@ def main(argv: list[str] | None = None, run=subprocess.run, build=build_command)
     g = ap.add_mutually_exclusive_group(required=True)
     g.add_argument("--expect-inference", type=int, metavar="N")
     g.add_argument("--expect-inits", metavar="IDS|@FILE")
+    ap.add_argument("--expect-env-sha256", metavar="SHA", default=None,
+                    help="env_sha256 the config's inference_venv must have; required while no venv_check.json records it")
+    ap.add_argument("--gate", action="store_true", help="also compare with the frozen gate record")
+    ap.add_argument("--frozen", type=Path, default=None, help="with --gate: record path (default eval/diag/gate_frozen.json)")
     ap.add_argument("--target", default="experiment_all")
     ap.add_argument("--cores", type=int, default=4)
     ap.add_argument("--check-dir", type=Path, default=None, help="where to write submit_check.txt (default: from the plan)")
@@ -202,6 +276,22 @@ def main(argv: list[str] | None = None, run=subprocess.run, build=build_command)
         print(f"REFUSED: --expect-inits: {e}", file=sys.stderr)
         return EXIT_REFUSED
 
+    if a.frozen is not None and not a.gate:
+        print("REFUSED: --frozen needs --gate", file=sys.stderr)
+        return EXIT_REFUSED
+    from evalml.gate import DEFAULT_FROZEN, GateError
+    from evalml.plugin_guard import PluginGuardError, probe_venv
+
+    try:
+        cfg = yaml.safe_load(a.configfile.read_text()) or {}
+        env_lines = check_envs(cfg, a.expect_env_sha256, (a.frozen or DEFAULT_FROZEN) if a.gate else None,
+                               probe or probe_venv)
+    except (EnvCheckError, GateError, PluginGuardError, OSError, ValueError, KeyError, yaml.YAMLError,
+            subprocess.SubprocessError) as e:
+        print(f"REFUSED before the dry-run: env check: {e}", file=sys.stderr)
+        return EXIT_REFUSED
+    print("\n".join(env_lines), flush=True)
+
     cmd = build(a.configfile, a.target, a.cores, extra)
     dry = cmd + ["--dry-run"]
     r = run(dry, capture_output=True, text=True)
@@ -221,7 +311,7 @@ def main(argv: list[str] | None = None, run=subprocess.run, build=build_command)
     head = [f"submit_guarded {datetime.now().isoformat(timespec='seconds')} user={os.environ.get('USER', '?')}",
             f"cwd: {Path.cwd()}", f"dry-run: {shlex.join(dry)}", f"command: {shlex.join(cmd)}",
             f"jobs planned: {len(jobs)} {dict(sorted(stats.items()))}"]
-    text = "\n".join(head + lines) + "\n"
+    text = "\n".join(head + env_lines + lines) + "\n"
     print(text, end="")
     dest = a.check_dir or ((results_dir(jobs) / "provenance") if results_dir(jobs) else None)
     paths = []

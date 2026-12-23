@@ -9,7 +9,8 @@ evalml on its path) and reports the `anemoi.inference.inputs:test-zharm` entry p
 file each one resolves to, the vci_harmonise source sha256, interpreter and package versions and a
 sha256 over the installed distributions. `validate` fails closed unless there is exactly one entry,
 its value is `vci_anemoi_inference:TestZHarmInput`, its module file resolves under the canonical
-`<ws>/packages/local/`, and the retired copy is not installed. The record goes to
+`<ws>/packages/local/`, the retired copy is not installed, and importing the plugin pulls in no
+packages/local module that env_sha256 does not hash (board 1156/1160). The record goes to
 data/runs/{env_id}/venv_check.json; inference_ic_check then asserts that every member log carries
 the plugin's `[vci-zharm] registry:` line with the same values (`check_log_provenance`).
 """
@@ -28,10 +29,13 @@ ENTRY_POINT = "vci_anemoi_inference:TestZHarmInput"
 RETIRED_DISTS = {"vci-anemoi-inference", "vci_anemoi_inference"}
 DEFAULT_CANONICAL_DIR = "/scratch/mch/cosuna/varda-crps-improve/ws/packages/local"
 
-# Runs in the target venv with -I. Prints one JSON object. Imports nothing heavy (no torch, no
-# anemoi): only importlib.metadata, importlib.util.find_spec and the vci_harmonise source file bytes.
+# Runs in the target venv with -I. Prints one JSON object as its last stdout line. Imports the plugin module
+# itself (hence anemoi.inference, a few seconds) to list the modules it takes from its own directory
+# (packages/local): sys.modules after the import, plus an ast scan of those files so that an import inside a
+# function counts too. Writes no bytecode into the workspace.
 PROBE = r"""
-import hashlib, importlib.metadata as md, importlib.util, json, os, sys
+import ast, hashlib, importlib, importlib.metadata as md, importlib.util, json, os, sys
+sys.dont_write_bytecode = True
 def origin(mod):
     try:
         s = importlib.util.find_spec(mod)
@@ -68,6 +72,42 @@ for d in md.distributions():
     editable[name] = {"path": path, "git_head": head, "dirty": bool(diff.strip()),
                       "diff_sha256": hashlib.sha256(diff.encode()).hexdigest()}
 vh = origin("vci_harmonise")
+def local_modules(ep_files):
+    # {module: realpath} imported from the plugin directories, or needed lazily by the files found there
+    roots = {os.path.dirname(f) for f in ep_files}
+    found = {}
+    for n, m in list(sys.modules.items()):
+        f = getattr(m, "__file__", None)
+        if f and any(os.path.realpath(f).startswith(r + os.sep) for r in roots):
+            found[n] = os.path.realpath(f)
+    todo, seen = list(found.values()), set()
+    while todo:
+        path = todo.pop()
+        if path in seen or not path.endswith(".py"):
+            continue
+        seen.add(path)
+        for node in ast.walk(ast.parse(open(path, "rb").read())):
+            if isinstance(node, ast.Import):
+                names = [a.name for a in node.names]
+            elif isinstance(node, ast.ImportFrom) and node.module and not node.level:
+                names = [node.module]
+            else:
+                continue
+            for name in names:
+                top = name.split(".")[0]
+                for r in roots:
+                    for c in (os.path.join(r, top + ".py"), os.path.join(r, top, "__init__.py")):
+                        if os.path.isfile(c):
+                            found.setdefault(top, os.path.realpath(c))
+                            todo.append(os.path.realpath(c))
+    return dict(sorted(found.items()))
+local_error, local = None, {}
+try:
+    for e in eps:
+        importlib.import_module(e["value"].split(":", 1)[0])
+    local = local_modules([e["file"] for e in eps if e["file"] and os.path.isfile(e["file"])])
+except BaseException as e:
+    local_error = "%s: %s" % (type(e).__name__, e)
 ver = lambda n: next((d.version for d in md.distributions() if d.metadata["Name"] == n), None)
 print(json.dumps({
     "python": sys.executable, "prefix": sys.prefix, "python_version": "%d.%d.%d" % sys.version_info[:3],
@@ -78,6 +118,7 @@ print(json.dumps({
     "versions": {n: ver(n) for n in ("anemoi-inference", "anemoi-models", "anemoi-datasets", "torch",
                                      "eccodes", "earthkit-data", "workspace-local")},
     "editable": editable,
+    "local_modules": local, "local_modules_error": local_error,
     "n_distributions": len(dists),
     "distributions_sha256": hashlib.sha256("\n".join(dists).encode()).hexdigest(),
 }))
@@ -112,6 +153,24 @@ def probe_venv(venv: str | Path, timeout: int = 300) -> dict:
     return rep
 
 
+def check_local_modules(report: dict) -> None:
+    """The packages/local modules the plugin imports must be exactly covered by the files env_sha256 hashes (the
+    entry-point file and vci_harmonise): anything else could change the inference without changing the env sha."""
+    who = report.get("venv")
+    if report.get("local_modules_error"):
+        raise PluginGuardError(f"{who}: importing the plugin failed: {report['local_modules_error']}")
+    local = report.get("local_modules")
+    if not local:
+        raise PluginGuardError(f"{who}: no list of packages/local modules imported by the plugin")
+    hashed = {os.path.realpath(e["file"]) for e in report.get("entry_points") or [] if e.get("file")}
+    if report.get("vci_harmonise_file"):
+        hashed.add(os.path.realpath(report["vci_harmonise_file"]))
+    extra = {n: f for n, f in local.items() if os.path.realpath(f) not in hashed}
+    if extra:
+        raise PluginGuardError(f"{who}: the plugin imports packages/local modules that env_sha256 does not cover: "
+                               f"{extra}; add them to env_sha256 first (new env record)")
+
+
 def validate(report: dict, canonical_dir: str | Path = DEFAULT_CANONICAL_DIR) -> dict:
     """Fail closed (PluginGuardError) unless the venv has exactly the canonical test-zharm plugin.
     Returns the plugin record that member logs must reproduce."""
@@ -133,6 +192,7 @@ def validate(report: dict, canonical_dir: str | Path = DEFAULT_CANONICAL_DIR) ->
             f"{report.get('venv')}: the retired evalml copy is installed ({report['retired_installed']}); uninstall it")
     if not report.get("vci_harmonise_sha256"):
         raise PluginGuardError(f"{report.get('venv')}: vci_harmonise not importable from the venv")
+    check_local_modules(report)
     return {
         "entry_point": ep["value"],
         "module": ep["value"].split(":", 1)[0],

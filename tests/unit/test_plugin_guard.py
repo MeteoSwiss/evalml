@@ -32,7 +32,10 @@ def _ep(f, value=ENTRY_POINT, dist="workspace-local"):
 
 
 def _report(eps, retired=()):
-    return {"venv": "/v", "entry_points": eps, "retired_installed": list(retired), "vci_harmonise_sha256": SHA}
+    return {"venv": "/v", "entry_points": eps, "retired_installed": list(retired), "vci_harmonise_sha256": SHA,
+            "vci_harmonise_file": "/v/vci_harmonise.py", "local_modules_error": None,
+            "local_modules": {"vci_anemoi_inference": eps[0]["file"] if eps else None,
+                              "vci_harmonise": "/v/vci_harmonise.py"}}
 
 
 def test_one_canonical_entry_passes(tmp_path):
@@ -40,6 +43,66 @@ def test_one_canonical_entry_passes(tmp_path):
     rec = validate(_report([_ep(f)]), d)
     assert rec == {"entry_point": ENTRY_POINT, "module": "vci_anemoi_inference", "file": str(f.resolve()),
                    "file_sha256": hashlib.sha256(b"# plugin\n").hexdigest(), "vci_harmonise_sha256": SHA}
+
+
+def test_unhashed_local_module_fails(tmp_path):
+    d, f = _canon(tmp_path)
+    rep = _report([_ep(f)])
+    rep["local_modules"]["run_guard"] = str(d / "run_guard.py")
+    with pytest.raises(PluginGuardError, match="does not cover.*run_guard"):
+        validate(rep, d)
+
+
+@pytest.mark.parametrize("change, msg", [({"local_modules_error": "ImportError: x"}, "importing the plugin failed"),
+                                         ({"local_modules": {}}, "no list"), ({"local_modules": None}, "no list")])
+def test_unknown_local_modules_fail(tmp_path, change, msg):
+    d, f = _canon(tmp_path)
+    with pytest.raises(PluginGuardError, match=msg):
+        validate({**_report([_ep(f)]), **change}, d)
+
+
+def _probe_plugin(tmp_path, plugin_src, **others):
+    """Run the real PROBE on a throwaway plugin directory with its own entry point."""
+    import json
+    import subprocess
+
+    from evalml.plugin_guard import PROBE
+
+    d = tmp_path / "local"
+    info = d / "fake_local-0.1.dist-info"
+    info.mkdir(parents=True)
+    (info / "METADATA").write_text("Metadata-Version: 2.1\nName: fake-local\nVersion: 0.1\n")
+    (info / "entry_points.txt").write_text(f"[anemoi.inference.inputs]\ntest-zharm = {ENTRY_POINT}\n")
+    (d / "vci_anemoi_inference.py").write_text(plugin_src)
+    (d / "vci_harmonise.py").write_text("import json\n")
+    for name, src in others.items():
+        (d / f"{name}.py").write_text(src)
+    code = f"import sys; sys.path.insert(0, {str(d)!r})\n" + PROBE
+    r = subprocess.run([sys.executable, "-I", "-c", code], capture_output=True, text=True, timeout=120)
+    assert r.returncode == 0, r.stderr
+    assert not (d / "__pycache__").exists()  # the probe leaves the workspace untouched
+    return {**json.loads(r.stdout.strip().splitlines()[-1]), "venv": "/v"}, d
+
+
+def test_probe_lists_only_hashed_local_modules(tmp_path):
+    rep, d = _probe_plugin(tmp_path, "import vci_harmonise\n", unused="")
+    assert sorted(rep["local_modules"]) == ["vci_anemoi_inference", "vci_harmonise"]
+    validate(rep, d)
+
+
+@pytest.mark.parametrize("src", ["import vci_harmonise, helper\n",
+                                 "import vci_harmonise\ndef f():\n    from helper import x\n"])
+def test_probe_finds_direct_lazy_and_nested_local_imports(tmp_path, src):
+    rep, d = _probe_plugin(tmp_path, src, helper="def g():\n    import deeper\n", deeper="")
+    assert {"helper", "deeper"} <= set(rep["local_modules"])
+    with pytest.raises(PluginGuardError, match="does not cover"):
+        validate(rep, d)
+
+
+def test_probe_import_failure_fails_closed(tmp_path):
+    rep, d = _probe_plugin(tmp_path, "raise RuntimeError('boom')\n")
+    with pytest.raises(PluginGuardError, match="importing the plugin failed: RuntimeError: boom"):
+        validate(rep, d)
 
 
 def test_zero_entries_fail(tmp_path):
