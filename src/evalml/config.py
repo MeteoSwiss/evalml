@@ -43,6 +43,23 @@ class ExplicitDates(RootModel[List[str]]):
     """Explicit list of initialisation dates as ISO-8601 formatted strings."""
 
 
+class PinnedDatesFile(BaseModel):
+    """Initialisation dates read from a list file whose sha256 is checked at every load."""
+
+    model_config = {"extra": "forbid"}
+
+    file: str = Field(
+        ...,
+        description="Absolute path of the list: one ISO-8601 date (YYYY-mm-ddTHH:MM) per line, # comments allowed.",
+        pattern=r"^/",
+    )
+    sha256: str = Field(
+        ...,
+        description="sha256 of the list file; the workflow refuses to start on any other content.",
+        pattern=r"^[0-9a-f]{64}$",
+    )
+
+
 class AnemoiInferenceConfig(RootModel[Dict[str, Any]]):
     """Configuration for the Anemoi inference workflow."""
 
@@ -1025,7 +1042,7 @@ class ConfigModel(BaseModel):
         None,
         description="Optional label for the experiment that will be used in the experiment directory name. Defaults to the config file name if not provided.",
     )
-    dates: Dates | ExplicitDates
+    dates: Dates | ExplicitDates | PinnedDatesFile
     runs: List[ForecasterItem | TemporalDownscalerItem | BaselineItem] = Field(
         ...,
         description="List of experiment participants, including forecaster/temporal downscaler ML runs and baselines.",

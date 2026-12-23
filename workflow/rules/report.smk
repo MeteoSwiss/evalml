@@ -12,6 +12,8 @@ def make_header_text():
     truth = config["truth"]["label"]
     if isinstance(dates, list):
         return f"Explicit initializations from {len(dates)} runs have been used."
+    if "file" in dates:
+        return f"Verification against {truth} with {len(REFTIMES)} initializations from {Path(dates['file']).name} (sha256 {dates['sha256'][:8]})"
     text = f"Verification against {truth} with initializations from {dates.get('start')} to {dates.get('end')} by {dates.get('frequency')}"
     blacklist = dates.get("blacklist", [])
     if blacklist:

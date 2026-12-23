@@ -884,6 +884,30 @@
       "title": "MeteogramConfig",
       "type": "object"
     },
+    "PinnedDatesFile": {
+      "additionalProperties": false,
+      "description": "Initialisation dates read from a list file whose sha256 is checked at every load.",
+      "properties": {
+        "file": {
+          "description": "Absolute path of the list: one ISO-8601 date (YYYY-mm-ddTHH:MM) per line, # comments allowed.",
+          "pattern": "^/",
+          "title": "File",
+          "type": "string"
+        },
+        "sha256": {
+          "description": "sha256 of the list file; the workflow refuses to start on any other content.",
+          "pattern": "^[0-9a-f]{64}$",
+          "title": "Sha256",
+          "type": "string"
+        }
+      },
+      "required": [
+        "file",
+        "sha256"
+      ],
+      "title": "PinnedDatesFile",
+      "type": "object"
+    },
     "Profile": {
       "description": "Workflow execution profile.",
       "properties": {
@@ -1493,6 +1517,9 @@
         },
         {
           "$ref": "#/$defs/ExplicitDates"
+        },
+        {
+          "$ref": "#/$defs/PinnedDatesFile"
         }
       ],
       "title": "Dates"

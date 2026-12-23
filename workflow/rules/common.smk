@@ -85,6 +85,13 @@ def parse_reference_times():
     cfg = config["dates"]
     if isinstance(cfg, list):
         return [datetime.strptime(t, DATETIME_FORMAT) for t in cfg]
+    if "file" in cfg:
+        from evalml.dates_file import read_dates_file
+
+        return [
+            datetime.strptime(t, DATETIME_FORMAT)
+            for t in read_dates_file(cfg["file"], cfg["sha256"])
+        ]
     start = datetime.strptime(cfg["start"], DATETIME_FORMAT)
     end = datetime.strptime(cfg["end"], DATETIME_FORMAT)
     freq = parse_timedelta(cfg["frequency"])
