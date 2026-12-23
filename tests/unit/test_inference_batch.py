@@ -141,6 +141,42 @@ def test_other_flags_or_another_submission_get_their_own_worker(slurm, monkeypat
     assert [_rec(d)["slurm_job"] for d in dirs] == ["1", "2", "3"]
 
 
+def _alive(root):
+    """Worker jobs still running, by the stand-in's own squeue."""
+    return [j for j in _jobs(root) if ib.job_state(j) in ib.ALIVE]
+
+
+def test_never_two_workers_even_after_a_restart(slurm, monkeypatch):
+    """A restarted controller (other submission) must not open a node while the old worker still idles (board 1414)."""
+    a, b = _init(slurm, "a", "true"), _init(slurm, "b", "ps -e >/dev/null")
+    assert ib.main(_args(slurm, a, idle=60)) == 0 and _alive(slurm) == ["1"]
+    real, seen = subprocess.run, []
+
+    def spy(cmd, **kw):
+        if cmd[0] == "sbatch":
+            seen.append(_alive(slurm))
+        return real(cmd, **kw)
+
+    monkeypatch.setattr(ib.subprocess, "run", spy)
+    monkeypatch.setenv("EVALML_SUBMIT_CHECK", "restarted")
+    t = time.monotonic()
+    assert ib.main(_args(slurm, b, idle=1)) == 0
+    assert seen == [[]] and time.monotonic() - t < 20 and _rec(b)["slurm_job"] == "2"  # told to end, not waited out
+
+
+def test_a_busy_worker_is_waited_for_and_not_ended(slurm, monkeypatch):
+    a, b = _init(slurm, "a", "touch started; sleep 3; echo finished"), _init(slurm, "b", "true")
+    code = f"import sys; from evalml import inference_batch as ib; ib.POLL_S = 0.05; sys.exit(ib.main({_args(slurm, a)!r}))"
+    p = subprocess.Popen([sys.executable, "-c", code], env={**os.environ, "PYTHONPATH": str(REPO / "src")})
+    for _ in range(400):
+        if (a / "started").exists():
+            break
+        time.sleep(0.05)
+    monkeypatch.setenv("EVALML_SUBMIT_CHECK", "second")
+    assert ib.main(_args(slurm, b)) == 0 and p.wait(timeout=20) == 0
+    assert (a / "inference_job.out").read_text() == "finished\n" and _rec(b)["start_unix"] >= _rec(a)["end_unix"]
+
+
 def test_sbatch_failure_is_reported(slurm, capsys):
     (slurm / "bin/sbatch").write_text("#!/bin/bash\necho no such partition >&2\nexit 1\n")
     assert ib.main(_args(slurm, _init(slurm, "a", "true"))) == 1 and "no such partition" in capsys.readouterr().err

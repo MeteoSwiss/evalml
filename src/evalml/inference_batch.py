@@ -14,6 +14,9 @@ the same command and seed.
 - An init that a worker ended without taking (idle, full, short of time) goes to a new worker: it never ran.
 - If the worker job dies (scancel, time limit, node failure), the init it was running, or that waited for it, fails;
   finished inits are kept. Nothing is resubmitted here.
+- At most --max-jobs worker jobs (default 1) exist per spool folder at any time, over all submissions and flags: before a
+  new one is submitted, every earlier one must have left the queue. An idle worker of an earlier submission is told
+  to end. The rule passes global_resources.gpus // GPUs per job, the bound snakemake keeps for unbatched jobs.
 snakemake's own job groups are not used: on any failure they delete the outputs of every job in the group.
 """
 
@@ -65,7 +68,34 @@ def _free(session: Path, inits_per_job: int) -> bool:
         job_state(json.loads((session / "session.json").read_text())["slurm_job"]) in ALIVE
 
 
+def _wait_for_slot(a: argparse.Namespace) -> None:
+    """Called with the spool lock held: return once fewer than --max-jobs worker jobs of this spool are in the queue."""
+    unknown = 0
+    while True:
+        alive = []
+        for f in a.spool.glob("*/*/session.json"):
+            s = f.parent
+            if (s / "ended").exists():
+                continue
+            state = job_state(json.loads(f.read_text())["slurm_job"])
+            if state is not None and state not in ALIVE:
+                (s / "ended").touch()
+                continue
+            alive.append(s)
+            unknown = unknown + 1 if state is None else 0
+        if len(alive) < a.max_jobs:
+            return
+        if unknown > 200:
+            raise BatchError("no answer from Slurm about earlier worker jobs")
+        for s in alive:
+            q = [p.name for p in (s / "queue").iterdir()]
+            if all(f"{n.split('.')[0]}.rc" in q for n in q):  # nothing queued or running: end it now, not after the idle time
+                (s / "open").unlink(missing_ok=True)
+        time.sleep(POLL_S)
+
+
 def _new_session(root: Path, a: argparse.Namespace) -> Path:
+    _wait_for_slot(a)
     s = root / f"{datetime.now():%Y%m%dT%H%M%S}-{os.getpid()}"
     k = 0
     while s.exists():
@@ -88,7 +118,7 @@ def _new_session(root: Path, a: argparse.Namespace) -> Path:
 
 def enqueue(root: Path, a: argparse.Namespace) -> tuple[Path, str]:
     root.mkdir(parents=True, exist_ok=True)
-    with open(root / "lock", "w") as lock:
+    with open(a.spool / "lock", "w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         sessions = sorted(p.parent for p in root.glob("*/open"))
         s = next((x for x in sessions if _free(x, a.inits_per_job)), None) or _new_session(root, a)
@@ -165,6 +195,7 @@ def main(argv=None) -> int:
     ap.add_argument("--label", required=True)
     ap.add_argument("--inits-per-job", type=int, required=True)
     ap.add_argument("--runtime-min", type=int, required=True)
+    ap.add_argument("--max-jobs", type=int, default=1, help="most worker jobs of this spool in the queue at once")
     ap.add_argument("--idle", type=int, default=IDLE_S)
     ap.add_argument("--reserve-min", type=float, default=RESERVE_MIN)
     a = ap.parse_args(argv)

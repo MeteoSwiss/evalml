@@ -496,6 +496,12 @@ rule inference_execute:
         # profile.inference_batch: hand the init to a shared worker job (evalml.inference_batch)
         batch_inits=(config["profile"].get("inference_batch") or {}).get("inits_per_job", 1),
         batch_runtime=(config["profile"].get("inference_batch") or {}).get("runtime_min", 55),
+        # never more worker jobs than unbatched jobs that fit into the global GPU limit
+        batch_max_jobs=lambda wc, resources: max(
+            1, config["profile"]["global_resources"]["gpus"] // max(1, resources.gpus)
+            if isinstance(resources.gpus, int)
+            else 1,
+        ),
         batch_spool=(OUT_ROOT / "logs/inference_batches").resolve(),
     # fmt: off
     shell:
@@ -553,7 +559,8 @@ rule inference_execute:
                 rm -f inference_job.out
                 python -m evalml.inference_batch --spool {params.batch_spool} --item inference_batch_item.sh \
                     --label {wildcards.run_id}:{wildcards.init_time} \
-                    --inits-per-job {params.batch_inits} --runtime-min {params.batch_runtime} -- \
+                    --inits-per-job {params.batch_inits} --runtime-min {params.batch_runtime} \
+                    --max-jobs {params.batch_max_jobs} -- \
                     --job-name=anemoi-inference \
                     {params.uenv_flag} \
                     {params.account_flag} \
