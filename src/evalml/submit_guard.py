@@ -9,6 +9,8 @@ not planned.
    refuses (exit 3) if the plugin guard fails or the sha differs from any recorded venv_check.json of that venv,
    from --expect-env-sha256, or (with --gate) from the frozen gate record. With nothing to compare with (first use
    of a venv), it refuses unless --expect-env-sha256 is given (board 1210/1211).
+   Every checkpoint under the project folder is also checked against its MANIFEST.json (sha256, size, run id, step;
+   evalml.checkpoint_manifest, board 1303); the result goes to submit_check.txt like the env lines.
 1. Builds the same snakemake command as `evalml experiment` (profile, --configfile, --cores,
    --latency-wait, target, extra args) and runs it first with --dry-run (job details on).
 2. Parses every job block of the dry-run; the inference jobs are `inference_execute` and any other
@@ -279,6 +281,7 @@ def main(argv: list[str] | None = None, run=subprocess.run, build=build_command,
     if a.frozen is not None and not a.gate:
         print("REFUSED: --frozen needs --gate", file=sys.stderr)
         return EXIT_REFUSED
+    from evalml import checkpoint_manifest
     from evalml.gate import DEFAULT_FROZEN, GateError
     from evalml.plugin_guard import PluginGuardError, probe_venv
 
@@ -289,6 +292,11 @@ def main(argv: list[str] | None = None, run=subprocess.run, build=build_command,
     except (EnvCheckError, GateError, PluginGuardError, OSError, ValueError, KeyError, yaml.YAMLError,
             subprocess.SubprocessError) as e:
         print(f"REFUSED before the dry-run: env check: {e}", file=sys.stderr)
+        return EXIT_REFUSED
+    try:
+        env_lines += checkpoint_manifest.check_config(cfg, checkpoint_manifest.PROJECT)
+    except (checkpoint_manifest.CheckpointManifestError, OSError) as e:
+        print(f"REFUSED before the dry-run: checkpoint check: {e}", file=sys.stderr)
         return EXIT_REFUSED
     print("\n".join(env_lines), flush=True)
 

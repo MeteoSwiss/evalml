@@ -15,7 +15,8 @@ information only and never enter the verdict.
 Refuses (exit 3) unless both runs have the same init-list sha256, inits, members, member seeds (as logged by the
 jobs), env_sha256, truth identity and region-mask sha256s, and every init x lead has a finite CRPS. Also refuses
 unless the reference ran on kenda-zharm and B on kenda-raw initial conditions (so swapped roles cannot pass), and
-unless evalml is a clean tree at a commit that is on a GitHub branch (asked live; no answer = refusal) (board 1300).
+unless evalml is a clean tree at a commit on GitHub's crps-improve/eval-harness (asked live, since local tracking refs
+can be stale; no answer = refusal) (board 1300/1305).
 "CRPS" is the fair (finite-ensemble) estimator: verification.verify_ensemble calls scores with method="fair".
 If B was scored from another config file, pass it as --config-b; both are then checked separately.
 """
@@ -52,6 +53,7 @@ ESTIMATOR = "ratio_of_means"
 CRPS_KIND = "fair"
 ROLE_IC = {"reference": "kenda-zharm", "B": "kenda-raw"}
 REMOTE = "git@github.com:MeteoSwiss/evalml.git"
+BRANCH = "crps-improve/eval-harness"
 # identity that both runs must share, with the name used in refusals
 SAME = {"dates_sha256": "init-list sha256", "inits": "inits", "members": "members", "seeds": "member seeds",
         "env_sha256": "env sha256", "truth": "truth pin", "region_masks": "region-mask sha256"}
@@ -197,27 +199,22 @@ def check_roles(ref: dict, b: dict) -> None:
 
 
 def check_commit(commit: dict, repo: Path | None = None, remote: str = REMOTE) -> dict:
-    """The commit record plus the remote branches holding it; refuses a dirty, unknown or unpushed commit."""
+    """The commit record plus the remote branch holding it; refuses a dirty, unknown or unpushed commit."""
     repo = repo or Path(__file__).resolve().parents[2]
     if commit.get("dirty") or not commit.get("commit"):
         raise CellsError(f"evalml tree dirty or unknown ({commit}): commit and push first")
     env = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_SSH_COMMAND": "ssh -o BatchMode=yes -o ConnectTimeout=20"}
     try:
-        r = subprocess.run(["git", "ls-remote", "--heads", remote], capture_output=True, text=True, env=env, timeout=60)
+        r = subprocess.run(["git", "ls-remote", remote, f"refs/heads/{BRANCH}"], capture_output=True, text=True, env=env, timeout=60)
     except subprocess.TimeoutExpired:
         raise CellsError(f"no answer from {remote}: cannot tell whether {commit['commit'][:12]} is pushed") from None
     if r.returncode or not r.stdout.strip():
-        raise CellsError(f"cannot list the branches of {remote}: {r.stderr.strip()[:200]}")
-    on = []
-    for line in r.stdout.splitlines():
-        tip, ref = line.split("\t")
-        # a tip unknown locally makes merge-base fail: it then does not count
-        if subprocess.run(["git", "-C", str(repo), "merge-base", "--is-ancestor", commit["commit"], tip],
-                          capture_output=True).returncode == 0:
-            on.append(ref.removeprefix("refs/heads/"))
-    if not on:
-        raise CellsError(f"evalml commit {commit['commit'][:12]} is on no branch of {remote}: push it first")
-    return {**commit, "remote": remote, "remote_branches": on}
+        raise CellsError(f"cannot read {BRANCH} on {remote}: {r.stderr.strip()[:200] or 'no such branch'}")
+    tip = r.stdout.split()[0]
+    # a tip unknown locally makes merge-base fail, which refuses
+    if subprocess.run(["git", "-C", str(repo), "merge-base", "--is-ancestor", commit["commit"], tip], capture_output=True).returncode:
+        raise CellsError(f"evalml commit {commit['commit'][:12]} is not on {BRANCH} of {remote} (tip {tip[:12]}): push it first")
+    return {**commit, "remote": remote, "remote_branch": BRANCH, "remote_tip": tip}
 
 
 # --- result --------------------------------------------------------------------------------------------------------
@@ -297,7 +294,7 @@ def main(argv=None) -> int:
         return 3
     a.out.write_text(json.dumps(res, indent=1) + "\n")
     print(report(res))
-    print(f"wrote {a.out} sha256 {gate._file_sha(a.out)}  evalml {commit['commit'][:12]} on {', '.join(commit['remote_branches'])}")
+    print(f"wrote {a.out} sha256 {gate._file_sha(a.out)}  evalml {commit['commit'][:12]} on {commit['remote_branch']}")
     return 0
 
 

@@ -154,13 +154,13 @@ def test_load_run_and_main(tmp_path, monkeypatch, capsys):
     (tmp_path / "c.yaml").write_text(f"locations: {{output_root: {tmp_path}}}\n")
     monkeypatch.setattr(cc, "experiment_identity", lambda cfg: copy.deepcopy(ident))
     monkeypatch.setattr(cc.gate, "evalml_commit", lambda: {"commit": "c" * 40, "dirty": False})
-    monkeypatch.setattr(cc, "check_commit", lambda c: {**c, "remote_branches": ["x"]})
+    monkeypatch.setattr(cc, "check_commit", lambda c: {**c, "remote_branch": "x"})
     args = ["--config", str(tmp_path / "c.yaml"), "--ref", "e/a", "--B", "f/b", "--out", str(tmp_path / "o.json")]
     assert cc.main(args) == 0
     res = json.loads((tmp_path / "o.json").read_text())
     assert res["verdict"] == "FAIL" and res["cells"][0]["change_pct"] == pytest.approx(5) and res["evalml"]["commit"]
     assert len(res["configs"]["B"]["sha256"]) == 64 and "FAIL: 8 of 8" in capsys.readouterr().out
-    assert res["crps"] == "fair" and res["rule"].startswith("fair CRPS") and res["evalml"]["remote_branches"] == ["x"]
+    assert res["crps"] == "fair" and res["rule"].startswith("fair CRPS") and res["evalml"]["remote_branch"] == "x"
     assert cc.main(args) == 3 and "exists" in capsys.readouterr().err  # never overwritten
     swapped = [*args[:2], "--ref", "f/b", "--B", "e/a", "--out", str(tmp_path / "p.json")]
     assert cc.main(swapped) == 3 and "swapped" in capsys.readouterr().err and not (tmp_path / "p.json").exists()
@@ -200,17 +200,21 @@ def test_dirty_unpushed_or_unreachable_commit_refuses(tmp_path):
     remote = str(tmp_path / "r.git")
     git("commit", "-q", "--allow-empty", "-m", "one")
     one = {"commit": git("rev-parse", "HEAD"), "dirty": False}
-    git("push", "-q", remote, "HEAD:refs/heads/feat")
+    git("push", "-q", remote, "HEAD:refs/heads/other")
+    with pytest.raises(CellsError, match="no such branch"):
+        cc.check_commit(one, tmp_path / "w", remote)
+    git("push", "-q", remote, f"HEAD:refs/heads/{cc.BRANCH}")
     git("commit", "-q", "--allow-empty", "-m", "two")
     two = {"commit": git("rev-parse", "HEAD"), "dirty": False}
     w = tmp_path / "w"
-    assert cc.check_commit(one, w, remote)["remote_branches"] == ["feat"]
-    for commit, rem, match in ((two, remote, "on no branch"), ({**one, "dirty": True}, remote, "dirty"),
-                               ({"commit": "", "dirty": False}, remote, "unknown"), (one, str(tmp_path / "none"), "cannot list")):
+    git("push", "-q", remote, "HEAD:refs/heads/other")  # pushed, but not on our branch
+    assert cc.check_commit(one, w, remote)["remote_tip"] == one["commit"]
+    for commit, rem, match in ((two, remote, "is not on crps-improve/eval-harness"), ({**one, "dirty": True}, remote, "dirty"),
+                               ({"commit": "", "dirty": False}, remote, "unknown"), (one, str(tmp_path / "none"), "cannot read")):
         with pytest.raises(CellsError, match=match):
             cc.check_commit(commit, w, rem)
-    git("push", "-q", remote, "HEAD:refs/heads/feat")  # an ancestor of a pushed tip counts as pushed
-    assert cc.check_commit(one, w, remote)["remote_branches"] == ["feat"]
+    git("push", "-q", remote, f"HEAD:refs/heads/{cc.BRANCH}")  # an ancestor of the pushed tip counts as pushed
+    assert cc.check_commit(one, w, remote)["remote_tip"] == two["commit"]
 
 
 def test_verif_crps_is_the_fair_estimator():
