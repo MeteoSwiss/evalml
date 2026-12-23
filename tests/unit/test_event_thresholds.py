@@ -150,3 +150,14 @@ def test_finalise_changes_metadata_only_and_lists_the_split():
     (e,) = f["wind_5day_split"]
     assert e["region"] == "jura" and [p[0] for p in e["peaks_after_split"]] == [str(T[3]), str(T[20])]
     assert "p97" in f["rulings"]["W"]["label"] and "all cells" in f["rulings"]["P_mask"]
+
+
+def test_no_code_reads_quantile_choice():
+    """Its W text ("enough events", pro-rata) is superseded: labels come from `rulings` plus the realised count
+    (board 1268/1280). Only the script that writes the key may name it."""
+    root = _p.parents[2]
+    files = [f for d in ("src", "workflow", "tools", "resources") for f in (root / d).rglob("*")
+             if f.suffix in {".py", ".smk", ".sh", ".js", ".jinja2", ".ipynb", ".yaml"}]
+    assert _p in files and len(files) > 50
+    assert [str(f.relative_to(root)) for f in files
+            if f != _p and "quantile_choice" in f.read_text(errors="ignore")] == []
