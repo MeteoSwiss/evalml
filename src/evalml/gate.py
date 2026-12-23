@@ -51,7 +51,7 @@ DEFAULT_FROZEN = Path(__file__).resolve().parents[3] / "diag" / "gate_frozen.jso
 # IC label each baseline role must carry on every init (evalml.ic_label, written by rule inference_ic_check)
 ROLE_IC = {"realch1": "reach1", "raw": "kenda-raw", "zharm": "kenda-zharm"}
 # identity fields a B call must reproduce exactly from the frozen record
-FROZEN_MATCH = ("region", "param", "leads_h", "members", "env_sha256", "truth", "region_mask")
+FROZEN_MATCH = ("formula", "level", "region", "param", "leads_h", "members", "env_sha256", "truth", "region_mask")
 
 
 class GateError(RuntimeError):
@@ -329,11 +329,11 @@ def evaluate_b(b_rows: list[dict], frozen: dict, tid: dict, mask: dict) -> dict:
     """B against the frozen baseline: D, ref and the baseline per-init x come from the record; B must have exactly
     the frozen inits (extra B inits are ignored, missing ones refused)."""
     ident = check_identity(b_rows, ("B",))
-    xb = per_init_x(b_rows, ("B",), region=frozen["region"], param=frozen["param"], leads=tuple(frozen["leads_h"]),
-                    members=frozen["members"], inits=frozen["inits"])["B"]
-    check_against_frozen(frozen, {"region": frozen["region"], "param": frozen["param"], "leads_h": frozen["leads_h"],
-                                  "members": frozen["members"], "env_sha256": ident["env_sha256"], "truth": tid,
-                                  "region_mask": mask})
+    # "now" is what this code would compute, never the record's own values: a record made with other settings refuses
+    check_against_frozen(frozen, {"formula": FORMULA, "level": LEVEL, "region": REGION, "param": PARAM,
+                                  "leads_h": list(LEADS_H), "members": MEMBERS, "env_sha256": ident["env_sha256"],
+                                  "truth": tid, "region_mask": mask})
+    xb = per_init_x(b_rows, ("B",), inits=frozen["inits"])["B"]
     if sorted(xb) != frozen["inits"]:
         raise GateError(f"B inits {sorted(xb)} != frozen inits {frozen['inits']}")
     x = {**frozen["x_K"], "B": xb}

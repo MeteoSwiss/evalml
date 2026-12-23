@@ -134,6 +134,53 @@ def test_b_refusals_against_frozen(tmp_path):
         gate.load_frozen(f)
 
 
+@pytest.mark.parametrize("key,value", [("pin", "kenda-v2.0"), ("uuid", "other"), ("zattrs_sha256", "other"),
+                                       ("realpath", "/other.zarr"), ("truth_label", "truth-ffff")])
+def test_b_refuses_truth_pin_mismatch(tmp_path, key, value):
+    _freeze(tmp_path)
+    with pytest.raises(GateError, match="differs from the frozen record: truth"):
+        gate.evaluate_b(_rows(("B",)), gate.load_frozen(tmp_path / "gate_frozen.json"), {**TID, key: value}, MASK)
+
+
+@pytest.mark.parametrize("key,value", [("leads_h", [24, 30, 36, 42]), ("members", 3), ("region", "icon"),
+                                       ("param", "TD_2M"), ("level", 0.95), ("formula", "other")])
+def test_b_refuses_record_made_with_other_settings(tmp_path, key, value):
+    _freeze(tmp_path)
+    frozen = {**gate.load_frozen(tmp_path / "gate_frozen.json"), key: value}
+    with pytest.raises(GateError, match=f"differs from the frozen record: {key}"):
+        gate.evaluate_b(_rows(("B",)), frozen, TID, MASK)
+
+
+def test_b_refuses_missing_lead_against_frozen(tmp_path):
+    _freeze(tmp_path)
+    rows = [r for r in _rows(("B",)) if not (r["init"] == INITS[0] and r["lead_h"] == 48)]
+    with pytest.raises(GateError, match="missing .role, init, lead."):
+        gate.evaluate_b(rows, gate.load_frozen(tmp_path / "gate_frozen.json"), TID, MASK)
+
+
+def _main_b(tmp_path, monkeypatch, bias, mask=MASK):
+    """gate.main for a B call against a frozen record; only the file readers are replaced."""
+    _freeze(tmp_path)
+    (tmp_path / "cfg.yaml").write_text("truth: {root: /k.zarr}\nlocations: {output_root: out}\n")
+    monkeypatch.setattr(gate, "truth_identity", lambda cfg: TID)
+    monkeypatch.setattr(gate, "region_spec", lambda cfg: {})
+    monkeypatch.setattr(gate, "region_mask", lambda spec, root: mask)
+    monkeypatch.setattr(gate, "rows_from_runs", lambda out, runs, tid: _rows(tuple(runs), bias=bias))
+    return gate.main(["--config", str(tmp_path / "cfg.yaml"), "--frozen", str(tmp_path / "gate_frozen.json"),
+                      "--B", RUNS["B"]])
+
+
+def test_main_overshoot_prints_info_and_returns_0(tmp_path, monkeypatch, capsys):
+    cold = {**BIAS, "B": [z - 0.6 for z in BIAS["zharm"]]}
+    assert _main_b(tmp_path, monkeypatch, cold) == 0
+    assert "INFO: overshoot to cold (< -25 %)" in capsys.readouterr().out
+
+
+def test_main_frozen_mismatch_returns_3(tmp_path, monkeypatch, capsys):
+    assert _main_b(tmp_path, monkeypatch, BIAS, mask={**MASK, "sha256": "n" * 64}) == 3
+    assert "REFUSED: differs from the frozen record: region_mask" in capsys.readouterr().err
+
+
 def test_truth_identity_reproduces_common_smk_hashes(monkeypatch):
     import evalml.dataset_pins as dp
 
