@@ -110,3 +110,26 @@ def test_submit_guard_checks_before_the_dry_run(tmp_path, monkeypatch, capsys):
     run = FakeRun(_plan(["202503031200"]))
     assert main(args, run=run, build=_build) == EXIT_REFUSED and run.calls == []
     assert "checkpoint check" in capsys.readouterr().err
+
+
+def test_whole_folder(tmp_path, capsys):
+    f = _milestone(tmp_path, status="written")
+    train, manf = f.with_name(NAME.removeprefix("inference-")), f.parent / "MANIFEST.json"
+    assert cm.main([str(f.parent)], tmp_path) == 3 and "expected one training" in capsys.readouterr().err
+    with zipfile.ZipFile(train, "w") as z:
+        z.writestr("archive/data.pkl", b"weights")
+    assert cm.main([str(f.parent)], tmp_path) == 3 and "not listed" in capsys.readouterr().err
+    man = json.loads(manf.read_text())
+    man["files"][train.name] = {"sha256": hashlib.sha256(train.read_bytes()).hexdigest(), "bytes": train.stat().st_size}
+    manf.write_text(json.dumps(man))
+    assert cm.main([str(f.parent)], tmp_path) == 0
+    out = capsys.readouterr().out
+    assert out.count("OK ") == 2 and "OK training" in out and "run_id=r1 step=1000" in out and "label=1k status=written" in out
+    data = bytearray(train.read_bytes())
+    data[data.index(b"weights")] ^= 1
+    train.write_bytes(data)
+    assert cm.main([str(f.parent)], tmp_path) == 3 and "sha256" in capsys.readouterr().err
+    man["files"][train.name]["sha256"] = hashlib.sha256(bytes(data)).hexdigest()
+    manf.write_text(json.dumps(man))
+    assert cm.main([str(f.parent)], tmp_path) == 3 and "CRC" in capsys.readouterr().err
+    assert cm.main([str(tmp_path.parent)], tmp_path) == 3 and cm.main([], tmp_path) == 3

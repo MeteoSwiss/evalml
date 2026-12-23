@@ -8,6 +8,12 @@ training rebuilt after a crash (status other than "written") hashed the file onl
 prove that the save finished: so every member of the checkpoint zip must also pass its CRC, whatever the status. Anything missing or different refuses, so a
 half-written file or a milestone without a manifest cannot be evaluated. Checkpoints elsewhere are not covered (they
 are reported as such). `submit_guard` runs this for every submission; there is no flag to forget.
+
+    python -m evalml.checkpoint_manifest <PROJECT>/checkpoints/<run_name>/<label>
+
+checks a whole milestone folder without submitting anything (board 1360): every *.ckpt must be listed and the other way
+round, with exactly one inference and one training checkpoint. The training checkpoint gets the same checks except the
+run id and step inside the file: it has no anemoi metadata, and unpickling it is not worth it here. Exit 0 or 3.
 """
 
 from __future__ import annotations
@@ -15,6 +21,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import sys
 import zipfile
 from pathlib import Path
 
@@ -47,7 +54,7 @@ def config_checkpoints(node) -> set[str]:
     return set()
 
 
-def verify(path: Path, project: Path = PROJECT) -> dict:
+def verify(path: Path, project: Path = PROJECT, training: bool = False) -> dict:
     """The checkpoint's verified identity; CheckpointManifestError on anything missing or different."""
     def refuse(msg):
         raise CheckpointManifestError(f"{path}: {msg}")
@@ -55,7 +62,7 @@ def verify(path: Path, project: Path = PROJECT) -> dict:
     parts = path.relative_to(project).parts
     if len(parts) != 4 or parts[0] != "checkpoints":
         refuse(f"not at {project}/checkpoints/<run_name>/<label>/<file>")
-    if not (path.name.startswith("inference-") and path.name.endswith(".ckpt")):
+    if not path.name.endswith(".ckpt") or (not training and not path.name.startswith("inference-")):
         refuse("not an inference-*.ckpt")
     manf = path.parent / "MANIFEST.json"
     if not manf.is_file():
@@ -84,14 +91,29 @@ def verify(path: Path, project: Path = PROJECT) -> dict:
         with zipfile.ZipFile(path) as z:
             if (broken := z.testzip()) is not None:
                 raise ValueError(f"CRC error in {broken}")
-        meta = read_checkpoint_metadata(path)
+        meta = None if training else read_checkpoint_metadata(path)
     except Exception as e:  # noqa: BLE001 - zip/JSON errors of any kind mean the same here
         refuse(f"metadata unreadable ({type(e).__name__}: {e})")
-    have = (identity(meta)["run_id"], (meta.get("training") or {}).get("global_step"))
-    if have != (run_id, step):
+    have = None if training else (identity(meta)["run_id"], (meta.get("training") or {}).get("global_step"))
+    if not training and have != (run_id, step):
         refuse(f"metadata run_id, step {have}, MANIFEST.json says {(run_id, step)}")
     return {"path": str(path), "sha256": sha, "run_id": run_id, "step": step, "label": label, "status": status,
             "manifest": str(manf), "manifest_sha256": sha256_file(manf)}
+
+
+def verify_folder(folder: Path, project: Path = PROJECT) -> list[dict]:
+    folder, project = Path(os.path.realpath(folder)), Path(os.path.realpath(project))
+    if project not in folder.parents:
+        raise CheckpointManifestError(f"{folder} is not under {project}")
+    ckpts = sorted(folder.glob("*.ckpt"))
+    inf = [f for f in ckpts if f.name.startswith("inference-")]
+    if len(ckpts) != 2 or len(inf) != 1:
+        raise CheckpointManifestError(f"{folder}: expected one training and one inference checkpoint, found {[f.name for f in ckpts]}")
+    out = [verify(f, project, training=f not in inf) for f in ckpts]
+    listed = json.loads((folder / "MANIFEST.json").read_text())["files"]
+    if sorted(listed) != [f.name for f in ckpts]:
+        raise CheckpointManifestError(f"{folder}: MANIFEST.json lists {sorted(listed)}, found {[f.name for f in ckpts]}")
+    return out
 
 
 def check_config(cfg: dict, project: Path = PROJECT) -> list[str]:
@@ -106,3 +128,25 @@ def check_config(cfg: dict, project: Path = PROJECT) -> list[str]:
         lines.append(f"checkpoint {c}: sha256={r['sha256']} run_id={r['run_id']} step={r['step']} status={r['status']} equals {r['manifest']} "
                      f"(sha256 {r['manifest_sha256']}) and the file's own metadata")
     return lines or ["checkpoint check: no checkpoint in the config"]
+
+
+def main(argv=None, project: Path = PROJECT) -> int:
+    args = sys.argv[1:] if argv is None else argv
+    if len(args) != 1:
+        print("usage: python -m evalml.checkpoint_manifest <milestone folder>", file=sys.stderr)
+        return 3
+    try:
+        rows = verify_folder(Path(args[0]), project)
+    except (CheckpointManifestError, OSError) as e:
+        print(f"REFUSED: {e}", file=sys.stderr)
+        return 3
+    for r in rows:
+        kind = "inference" if Path(r["path"]).name.startswith("inference-") else "training"
+        inside = "run_id and step also match the file's metadata" if kind == "inference" else "run_id and step from the manifest only"
+        print(f"OK {kind} {r['path']}\n   sha256={r['sha256']} size, sha256, CRC match; run_id={r['run_id']} step={r['step']} ({inside})")
+    print(f"MANIFEST {rows[0]['manifest']} sha256={rows[0]['manifest_sha256']} label={rows[0]['label']} status={rows[0]['status']}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
