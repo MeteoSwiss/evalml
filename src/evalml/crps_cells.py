@@ -13,7 +13,10 @@ alpennordhang and alpensuedseite, the spread-skill ratio and "% outside" (truth 
 information only and never enter the verdict.
 
 Refuses (exit 3) unless both runs have the same init-list sha256, inits, members, member seeds (as logged by the
-jobs), env_sha256, truth identity and region-mask sha256s, and every init x lead has a finite CRPS.
+jobs), env_sha256, truth identity and region-mask sha256s, and every init x lead has a finite CRPS. Also refuses
+unless the reference ran on kenda-zharm and B on kenda-raw initial conditions (so swapped roles cannot pass), and
+unless evalml is a clean tree at a commit that is on a GitHub branch (asked live; no answer = refusal) (board 1300).
+"CRPS" is the fair (finite-ensemble) estimator: verification.verify_ensemble calls scores with method="fair".
 If B was scored from another config file, pass it as --config-b; both are then checked separately.
 """
 
@@ -21,7 +24,9 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
+import subprocess
 import sys
 from datetime import datetime
 from pathlib import Path
@@ -44,6 +49,9 @@ BLOCK_ORIGIN = datetime(2025, 1, 1)
 N_BOOT = 10_000
 RNG_SEED = 20250101
 ESTIMATOR = "ratio_of_means"
+CRPS_KIND = "fair"
+ROLE_IC = {"reference": "kenda-zharm", "B": "kenda-raw"}
+REMOTE = "git@github.com:MeteoSwiss/evalml.git"
 # identity that both runs must share, with the name used in refusals
 SAME = {"dates_sha256": "init-list sha256", "inits": "inits", "members": "members", "seeds": "member seeds",
         "env_sha256": "env sha256", "truth": "truth pin", "region_masks": "region-mask sha256"}
@@ -181,9 +189,41 @@ def check_same(a: dict, b: dict) -> None:
         raise CellsError("the runs are not comparable: " + "; ".join(diffs))
 
 
+def check_roles(ref: dict, b: dict) -> None:
+    wrong = [f"{role} ran on {d.get('ic')!r}, expected {ROLE_IC[role]!r}" for role, d in (("reference", ref), ("B", b))
+             if d.get("ic") != ROLE_IC[role]]
+    if wrong:
+        raise CellsError("initial conditions do not match the roles (swapped --ref/--B?): " + "; ".join(wrong))
+
+
+def check_commit(commit: dict, repo: Path | None = None, remote: str = REMOTE) -> dict:
+    """The commit record plus the remote branches holding it; refuses a dirty, unknown or unpushed commit."""
+    repo = repo or Path(__file__).resolve().parents[2]
+    if commit.get("dirty") or not commit.get("commit"):
+        raise CellsError(f"evalml tree dirty or unknown ({commit}): commit and push first")
+    env = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_SSH_COMMAND": "ssh -o BatchMode=yes -o ConnectTimeout=20"}
+    try:
+        r = subprocess.run(["git", "ls-remote", "--heads", remote], capture_output=True, text=True, env=env, timeout=60)
+    except subprocess.TimeoutExpired:
+        raise CellsError(f"no answer from {remote}: cannot tell whether {commit['commit'][:12]} is pushed") from None
+    if r.returncode or not r.stdout.strip():
+        raise CellsError(f"cannot list the branches of {remote}: {r.stderr.strip()[:200]}")
+    on = []
+    for line in r.stdout.splitlines():
+        tip, ref = line.split("\t")
+        # a tip unknown locally makes merge-base fail: it then does not count
+        if subprocess.run(["git", "-C", str(repo), "merge-base", "--is-ancestor", commit["commit"], tip],
+                          capture_output=True).returncode == 0:
+            on.append(ref.removeprefix("refs/heads/"))
+    if not on:
+        raise CellsError(f"evalml commit {commit['commit'][:12]} is on no branch of {remote}: push it first")
+    return {**commit, "remote": remote, "remote_branches": on}
+
+
 # --- result --------------------------------------------------------------------------------------------------------
 def table(ref_id: dict, ref: dict, b_id: dict, b: dict, n_boot: int = N_BOOT, seed: int = RNG_SEED) -> dict:
     check_same(ref_id, b_id)
+    check_roles(ref_id, b_id)
     blocks = block_ids(ref_id["inits"])
     w = block_draws(blocks, n_boot, seed)
     rows = []
@@ -201,7 +241,8 @@ def table(ref_id: dict, ref: dict, b_id: dict, b: dict, n_boot: int = N_BOOT, se
                 rows.append(row)
     failed = [f"{r['var']} {r['window']}" for r in rows if r["gate_input"] and r["fail"]]
     return {"verdict": "FAIL" if failed else "PASS", "failed_cells": failed, "n_gate_cells": len(VARS) * len(WINDOWS),
-            "rule": f"fail if change > +{LIMIT_PCT:g} % and the {LEVEL:.0%} CI lower bound > 0, region {GATE_REGION}",
+            "crps": CRPS_KIND,
+            "rule": f"{CRPS_KIND} CRPS: fail if change > +{LIMIT_PCT:g} % and the {LEVEL:.0%} CI lower bound > 0, region {GATE_REGION}",
             "bootstrap": {"type": "paired block bootstrap by init date", "block_days": BLOCK_DAYS,
                           "block_origin": BLOCK_ORIGIN.isoformat(), "n_blocks": len(set(blocks.tolist())),
                           "inits_per_block": np.unique(blocks, return_counts=True)[1].tolist(),
@@ -240,6 +281,7 @@ def main(argv=None) -> int:
     try:
         if a.out.exists():
             raise CellsError(f"{a.out} exists")
+        commit = check_commit(gate.evalml_commit())
         files = {"reference": a.config, "B": a.config_b or a.config}
         ids, data = {}, {}
         for role, run in (("reference", a.ref), ("B", a.B)):
@@ -248,15 +290,14 @@ def main(argv=None) -> int:
             ids[role], data[role] = load_run(Path(cfg["locations"]["output_root"]), run, ident)
         res = table(ids["reference"], data["reference"], ids["B"], data["B"])
         res["configs"] = {k: {"path": str(p.resolve()), "sha256": gate._file_sha(p)} for k, p in files.items()}
-        res["evalml"] = gate.evalml_commit()
+        res["evalml"] = commit
         res["created"] = datetime.now().astimezone().isoformat(timespec="seconds")
     except (GateError, PinError, EnvIdentityError, OSError, KeyError) as e:
         print(f"REFUSED: {e}", file=sys.stderr)
         return 3
     a.out.write_text(json.dumps(res, indent=1) + "\n")
     print(report(res))
-    print(f"wrote {a.out} sha256 {gate._file_sha(a.out)}  evalml {res['evalml']['commit'][:12]}"
-          f"{' DIRTY' if res['evalml']['dirty'] else ''}")
+    print(f"wrote {a.out} sha256 {gate._file_sha(a.out)}  evalml {commit['commit'][:12]} on {', '.join(commit['remote_branches'])}")
     return 0
 
 

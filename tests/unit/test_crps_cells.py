@@ -2,6 +2,7 @@
 
 import copy
 import json
+import subprocess
 from datetime import datetime, timedelta
 
 import numpy as np
@@ -30,8 +31,11 @@ def _data(shift=0.0, noise=0.0, seed=1, inits=INITS):
     return out
 
 
+B_ID = {**ID, "run": "f/b", "ic": "kenda-raw"}
+
+
 def _table(b, b_id=None, n=2000):
-    return cc.table(ID, _data(), {**ID, "run": "f/b", "ic": "kenda-raw", **(b_id or {})}, b, n_boot=n)
+    return cc.table(ID, _data(), {**B_ID, **(b_id or {})}, b, n_boot=n)
 
 
 def _gate(res):
@@ -73,7 +77,7 @@ def test_two_dry_inits_do_not_flip_a_cell():
         d["icon"]["TOT_PREC6"]["CRPS"][[4, 20]] = x
     r, x = (d["icon"]["TOT_PREC6"]["CRPS"] for d in (ref, b))
     assert (x.mean(axis=1) / r.mean(axis=1)).mean() > 50  # what a mean of ratios would have seen
-    res = cc.table(ID, ref, ID, b, n_boot=2000)
+    res = cc.table(ID, ref, B_ID, b, n_boot=2000)
     rows = [c for c in _gate(res) if c["var"] == "TOT_PREC6"]
     assert res["verdict"] == "PASS" and all(c["change_pct"] == pytest.approx(1, abs=0.05) for c in rows)
     assert res["bootstrap"]["estimator"] == "ratio_of_means" and "ratio_of_means" in cc.report(res)
@@ -104,7 +108,7 @@ def test_bootstrap_is_reproducible_paired_and_by_whole_weeks():
     b = _data(0.03, 0.05)
     one, two = _table(b), _table(b)
     assert one["cells"] == two["cells"] and one["bootstrap"]["rng_seed"] == cc.RNG_SEED
-    assert cc.table(ID, _data(), ID, b, n_boot=2000, seed=1)["cells"] != one["cells"]
+    assert cc.table(ID, _data(), B_ID, b, n_boot=2000, seed=1)["cells"] != one["cells"]
     ids = cc.block_ids(["202501010000", "202501071200", "202501080000", "202503270000"])
     assert ids.tolist() == [0, 0, 1, 12]
     w = cc.block_draws(ids, 500)
@@ -117,7 +121,7 @@ def test_ssr_and_outside_match_the_definitions():
 
 
 # --- reading runs ---
-def _write_run(root, run, inits, leads=(0, *cc.LEADS), seed=0, members=10, nan=False, factor=1.0):
+def _write_run(root, run, inits, leads=(0, *cc.LEADS), seed=0, members=10, nan=False, factor=1.0, ic="kenda-raw"):
     env = root / f"data/runs/{run.split('/')[0]}"
     env.mkdir(parents=True, exist_ok=True)
     (env / "env_record.json").write_text(json.dumps({"env_sha256": "S" * 64}))
@@ -136,25 +140,30 @@ def _write_run(root, run, inits, leads=(0, *cc.LEADS), seed=0, members=10, nan=F
         if nan:
             ds["PMSL.CRPS"][0, 0, 3, 0, 0] = np.nan
         ds.to_netcdf(d / "verif_028b.nc")
-        (d / "ic_label.json").write_text('{"ic": "kenda-raw"}')
+        (d / "ic_label.json").write_text(json.dumps({"ic": ic}))
         (d / "inference_job.out").write_text("".join(f"[x] member {m:03d}: start on GPU 0 (seed {seed + m})\n" for m in range(1, members + 1)))
 
 
 def test_load_run_and_main(tmp_path, monkeypatch, capsys):
     few = [INITS[0], INITS[5], INITS[9]]
     ident = {**IDENT, "inits": few}
-    _write_run(tmp_path, "e/a", few)
+    _write_run(tmp_path, "e/a", few, ic="kenda-zharm")
     _write_run(tmp_path, "f/b", few, factor=1.05)
     rid, data = cc.load_run(tmp_path, "e/a", ident)
     assert rid["seeds"]["003"] == 3 and rid["members"] == 10 and data["icon"]["T_2M"]["CRPS"][:, 0].tolist() == [1, 2, 3]
     (tmp_path / "c.yaml").write_text(f"locations: {{output_root: {tmp_path}}}\n")
     monkeypatch.setattr(cc, "experiment_identity", lambda cfg: copy.deepcopy(ident))
+    monkeypatch.setattr(cc.gate, "evalml_commit", lambda: {"commit": "c" * 40, "dirty": False})
+    monkeypatch.setattr(cc, "check_commit", lambda c: {**c, "remote_branches": ["x"]})
     args = ["--config", str(tmp_path / "c.yaml"), "--ref", "e/a", "--B", "f/b", "--out", str(tmp_path / "o.json")]
     assert cc.main(args) == 0
     res = json.loads((tmp_path / "o.json").read_text())
     assert res["verdict"] == "FAIL" and res["cells"][0]["change_pct"] == pytest.approx(5) and res["evalml"]["commit"]
     assert len(res["configs"]["B"]["sha256"]) == 64 and "FAIL: 8 of 8" in capsys.readouterr().out
+    assert res["crps"] == "fair" and res["rule"].startswith("fair CRPS") and res["evalml"]["remote_branches"] == ["x"]
     assert cc.main(args) == 3 and "exists" in capsys.readouterr().err  # never overwritten
+    swapped = [*args[:2], "--ref", "f/b", "--B", "e/a", "--out", str(tmp_path / "p.json")]
+    assert cc.main(swapped) == 3 and "swapped" in capsys.readouterr().err and not (tmp_path / "p.json").exists()
 
 
 @pytest.mark.parametrize("kw,match", [({"leads": (0, *cc.LEADS[:-1])}, r"leads \[72\] missing"), ({"nan": True}, "not finite")])
@@ -173,3 +182,41 @@ def test_missing_init_refuses(tmp_path):
 def test_unpinned_dates_refuse():
     with pytest.raises(CellsError, match="not a pinned list"):
         cc.experiment_identity({"dates": ["2025-01-01T00:00"]})
+
+
+@pytest.mark.parametrize("ref_ic,b_ic", [("kenda-raw", "kenda-zharm"), ("kenda-zharm", "kenda-zharm"), ("kenda-raw", "kenda-raw"), (None, "kenda-raw")])
+def test_wrong_ic_for_a_role_refuses(ref_ic, b_ic):
+    with pytest.raises(CellsError, match="do not match the roles"):
+        cc.table({**ID, "ic": ref_ic}, _data(), {**B_ID, "ic": b_ic}, _data(), n_boot=10)
+
+
+def test_dirty_unpushed_or_unreachable_commit_refuses(tmp_path):
+    def git(*a, cwd=tmp_path / "w"):
+        return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *a], cwd=cwd, check=True, capture_output=True, text=True).stdout.strip()
+
+    (tmp_path / "w").mkdir()
+    git("init", "-q", "--bare", str(tmp_path / "r.git"), cwd=tmp_path)
+    git("init", "-q")
+    remote = str(tmp_path / "r.git")
+    git("commit", "-q", "--allow-empty", "-m", "one")
+    one = {"commit": git("rev-parse", "HEAD"), "dirty": False}
+    git("push", "-q", remote, "HEAD:refs/heads/feat")
+    git("commit", "-q", "--allow-empty", "-m", "two")
+    two = {"commit": git("rev-parse", "HEAD"), "dirty": False}
+    w = tmp_path / "w"
+    assert cc.check_commit(one, w, remote)["remote_branches"] == ["feat"]
+    for commit, rem, match in ((two, remote, "on no branch"), ({**one, "dirty": True}, remote, "dirty"),
+                               ({"commit": "", "dirty": False}, remote, "unknown"), (one, str(tmp_path / "none"), "cannot list")):
+        with pytest.raises(CellsError, match=match):
+            cc.check_commit(commit, w, rem)
+    git("push", "-q", remote, "HEAD:refs/heads/feat")  # an ancestor of a pushed tip counts as pushed
+    assert cc.check_commit(one, w, remote)["remote_branches"] == ["feat"]
+
+
+def test_verif_crps_is_the_fair_estimator():
+    import inspect
+
+    import verification
+
+    src = inspect.getsource(verification.verify_ensemble)
+    assert src.count("crps_for_ensemble(") == 1 and 'method="fair"' in src and cc.CRPS_KIND == "fair"
