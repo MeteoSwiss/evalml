@@ -122,3 +122,31 @@ def test_summarise_end_to_end_on_synthetic_series():
 def test_quantile_choice(n98, n97, q, ok):
     c = et.choose_quantile({"p98": {"n": n98}, "p97": {"n": n97}}, "n")
     assert c["chosen"] == q and (c["verdict"] == "enough events") is ok
+
+
+def _draft():
+    x = np.zeros(len(T))
+    x[0:25] = 5.0  # 6 days in a row, lowest in the middle
+    x[10] = 4.0
+    x[3], x[20] = 7.0, 6.0
+    series = {f"wind/land2000/{r}": (x if r == "jura" else np.random.default_rng(1).random(len(T))) for r in et.REGIONS}
+    series |= {f"precip/{s}/{r}": np.random.default_rng(2).random(len(T)) * 30 for s in ("inca", "inca1", "kenda") for r in et.REGIONS}
+    rows, nat, rule = et.summarise(T, series, {k: 5 for k in series})
+    for r in rows:
+        if r["key"] == "wind/land2000/jura":
+            r["by_q"]["p97"]["quantile_value"] = 1.0
+    d = {"status": "DRAFT", "supersedes": "x", "rows": rows, "national_events": nat, "quantile_choice": rule}
+    return d, {"times": T, **{k.replace("/", "__"): v for k, v in series.items()}}
+
+
+def test_finalise_changes_metadata_only_and_lists_the_split():
+    import copy
+
+    d, series = _draft()
+    before = copy.deepcopy(d)
+    f = et.finalise(d, series, "a" * 64, "c" * 40)
+    assert d == before and {k for k in f if k not in d or f[k] != d[k]} == et.FINAL_KEYS
+    assert f["rows"] == d["rows"] and f["national_events"] == d["national_events"]
+    (e,) = f["wind_5day_split"]
+    assert e["region"] == "jura" and [p[0] for p in e["peaks_after_split"]] == [str(T[3]), str(T[20])]
+    assert "p97" in f["rulings"]["W"]["label"] and "all cells" in f["rulings"]["P_mask"]

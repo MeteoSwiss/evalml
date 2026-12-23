@@ -15,6 +15,8 @@ The threshold is that series' 2024 p98 (sensitivity p99; p97 as the lowest allow
 form one episode; episodes longer than 5 days are split at the lowest value in between (board 434).
 National events (board 429/433/1235): the episode peaks of the six Swiss regions (not icon), sorted in time; peaks at
 most 24 h after the previous one join the same event. W and P are kept apart.
+`--finalise DRAFT.json --out FINAL.json` adds the ruled metadata (board 1268/1274) to a reviewed draft and changes no
+number: rows, national events, masks and sources are copied as they are.
 Times are matched by timestamp, never by index; nothing after 2024 is read.
 """
 
@@ -317,6 +319,51 @@ def _sha(p):
     return hashlib.sha256(Path(p).read_bytes()).hexdigest()
 
 
+# keys that finalise may add or change; everything else must equal the draft
+FINAL_KEYS = {"status", "supersedes", "finalised_from", "rulings", "wind_5day_split"}
+
+
+def split_episodes(draft: dict, series: dict, sub: str, q: str) -> list[dict]:
+    """Episodes of the six Swiss regions that the 5-day cap cuts, with the peaks before and after the cut."""
+    t = series["times"].astype("datetime64[h]")
+    out = []
+    for r in draft["rows"]:
+        if r["key"].split("/")[1] != sub or r["region"] == "icon":
+            continue
+        x = series[r["key"].replace("/", "__")]
+        runs, cut = episodes(t, x, candidates(x, r["by_q"][q]["quantile_value"], r["by_q"][q].get("floor_mm")))
+        for a, b, p, v in runs:
+            parts = [c for c in cut if a <= c[0] and c[1] <= b]
+            if len(parts) > 1:
+                out.append({"region": r["region"], "quantile": q, "first": str(a), "last": str(b),
+                            "peak_unsplit": [str(p), round(v, 3)],
+                            "peaks_after_split": [[str(c[2]), round(c[3], 3)] for c in parts]})
+    return out
+
+
+def finalise(draft: dict, series: dict, draft_sha: str, commit: str) -> dict:
+    w, p = draft["national_events"]["land2000"], draft["national_events"]["inca"]
+    n, pro = w["p97"]["n_apr_dec_2024"], w["p97"]["n_apr_dec_pro_rata"]
+    final = {**draft,
+             "status": "approved for freeze (board 1268/1274); frozen by the board post that cites this file's sha256",
+             "supersedes": f"drafts e4d222e2 (board 1232) and {draft_sha[:8]} (board 1263)",
+             "finalised_from": {"sha256": draft_sha, "metadata_commit": commit},
+             "rulings": {
+                 "W": {"quantile": "p97", "label": f"W: p97 (floor); 2024 analogue n = {n} (Apr-Dec actual), {pro} pro-rata -> "
+                                                   "borderline, insufficient evidence expected"},
+                 "P": {"quantile": "p98", "label": f"P (INCA): p98; 2024 analogue n = {p['p98']['n_apr_dec_2024']} (Apr-Dec "
+                                                   f"actual), {p['p98']['n_apr_dec_pro_rata']} pro-rata"},
+                 "verdict_label": "from the realised Apr-Dec 2025 national event count: >= 30 -> verdict, < 30 -> "
+                                  "insufficient evidence (n = ...); no quantile is lowered after the fact",
+                 "precedence": "these rulings replace the pro-rata verdict texts under quantile_choice",
+                 "P_mask": "primary P uses all cells of the region; the land-only P rows are information only"},
+             "wind_5day_split": split_episodes(draft, series, "land2000", "p97")}
+    changed = {k for k in final if k not in draft or final[k] != draft[k]}
+    if changed - FINAL_KEYS or set(draft) - set(final):
+        raise ValueError(f"finalise touched {changed - FINAL_KEYS}")
+    return final
+
+
 def _mask_sha(m):
     return hashlib.sha256(np.packbits(m.astype(bool)).tobytes()).hexdigest()
 
@@ -326,6 +373,7 @@ def main(argv=None) -> int:
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--workers", type=int, default=64)
     ap.add_argument("--limit", type=int, default=None, help="only every N-th window (timing test; no output file)")
+    ap.add_argument("--finalise", type=Path, default=None, metavar="DRAFT", help="add the ruled metadata to a draft")
     a = ap.parse_args(argv)
     if a.out.exists():
         print(f"REFUSED: {a.out} exists", file=sys.stderr)
@@ -335,6 +383,15 @@ def main(argv=None) -> int:
     if a.limit is None and (dirty or not commit):
         print("REFUSED: commit first, the file records the code commit", file=sys.stderr)
         return 3
+    if a.finalise:
+        draft = json.loads(a.finalise.read_text())
+        npz = draft["series_file"]
+        if _sha(npz["path"]) != npz["sha256"]:
+            raise ValueError(f"{npz['path']} is not the draft's series file")
+        rec = finalise(draft, dict(np.load(npz["path"])), _sha(a.finalise), commit)
+        a.out.write_text(json.dumps(rec, indent=1, ensure_ascii=False) + "\n")
+        print(f"wrote {a.out.resolve()} sha256 {_sha(a.out)} metadata commit {commit}")
+        return 0
     times = YEAR[:: a.limit or 1]
     t0 = time.time()
     with ProcessPoolExecutor(a.workers) as ex:
