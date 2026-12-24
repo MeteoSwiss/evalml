@@ -9,6 +9,7 @@ from urllib.parse import urlparse
 from evalml.config import MODEL_REGISTRY_ROOT, STEP_PART_PATTERN
 from data_input import inca, truth_type
 from evalml.leadtimes import resolve_leadtimes
+from evalml.helpers import mentions
 
 CONFIG_ROOT = Path("config").resolve()
 OUT_ROOT = Path(config["locations"]["output_root"])
@@ -522,12 +523,13 @@ def holdout_dep(_):
 def run_uses_holdout(run_id: str) -> bool:
     """Whether the run's inference config consumes the holdout station file.
 
-    The contract is the file name: an inference config that references
-    HOLDOUT_WORKDIR_NAME (e.g. as the nudge_toward_observation filter's
-    holdout_station_file) gets the file staged in its working directory.
+    The contract is the file name: an inference config with a value that
+    references HOLDOUT_WORKDIR_NAME (e.g. as the nudge_toward_observation
+    filter's holdout_station_file) gets the file staged in its working
+    directory. The config is parsed, so a commented-out reference does not count.
     """
     with open(RUN_CONFIGS[run_id]["config"], "r") as f:
-        return HOLDOUT_WORKDIR_NAME in f.read()
+        return mentions(yaml.safe_load(f), HOLDOUT_WORKDIR_NAME)
 
 
 def truth_file_dep(_):

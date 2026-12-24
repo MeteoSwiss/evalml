@@ -37,3 +37,16 @@ def setup_logger(logger_name, log_file, level=logging.INFO):
         logger.addHandler(file_handler)
 
     return logger
+
+
+def mentions(node, text: str) -> bool:
+    """Whether any string value in a parsed YAML/JSON structure contains `text`.
+
+    Walks dicts (values only) and lists recursively. Comments are not part of
+    the parsed structure, so a commented-out reference does not count.
+    """
+    if isinstance(node, dict):
+        return any(mentions(value, text) for value in node.values())
+    if isinstance(node, list):
+        return any(mentions(item, text) for item in node)
+    return isinstance(node, str) and text in node
