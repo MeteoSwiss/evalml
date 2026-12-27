@@ -23,6 +23,9 @@ not planned.
    --expect-inference (0 is valid: scoring-only reruns), or the id set for --expect-inits, ids written
    `<run_id>:<init_time>` (e.g. forecaster-stormy-plateau-2a79/94dc:202503031200; init as YYYYmmddHHMM,
    `2025-03-03T12:00` is accepted), comma separated or one per line in @FILE (# comments allowed).
+   Refuses as well, whatever is expected, if a planned forecast or scoring job (`verification_metrics`,
+   `verification_metrics_baseline`) already has an output file: a finished result is never redone (board 2998).
+   The scoring jobs are counted in the report; --expect-scorings N refuses unless exactly N are planned.
 4. Writes the job list and the expectation to <results>/provenance/submit_check.txt (and a copy under
    <output_root>/provenance/submit_checks/), then, only on a match, runs the real command with the same
    arguments; the workflow's onstart copies the check (EVALML_SUBMIT_CHECK) into its config snapshot.
@@ -44,6 +47,7 @@ import yaml
 
 EXIT_REFUSED = 3
 ALWAYS_INFERENCE = {"inference_execute"}
+SCORING = {"verification_metrics", "verification_metrics_baseline"}
 
 JOB_HEAD = re.compile(r"^(?:local)?(?:rule|checkpoint) (?P<rule>[\w-]+):\s*$")
 STATS_ROW = re.compile(r"^(?P<rule>[\w-]+)\s+(?P<n>\d+)\s*$")
@@ -106,6 +110,14 @@ def inference_jobs(jobs: list[dict]) -> list[dict]:
     return [j for j in jobs if j["rule"] in ALWAYS_INFERENCE or (j["rule"].startswith("inference_") and uses_gpu(j))]
 
 
+def scoring_jobs(jobs: list[dict]) -> list[dict]:
+    return [j for j in jobs if j["rule"] in SCORING]
+
+
+def existing_outputs(job: dict) -> list[str]:
+    return [f for f in (x.strip() for x in job.get("output", "").split(", ")) if f and os.path.lexists(f)]
+
+
 def job_id(job: dict) -> str:
     w = job.get("wildcards", {})
     return f"{w.get('run_id', w.get('env_id', '?'))}:{w.get('init_time', '?')}"
@@ -127,7 +139,8 @@ def read_expected_ids(arg: str) -> list[str]:
     return [normalise_id(x) for x in items if x]
 
 
-def check(jobs: list[dict], stats: dict[str, int], expect_n: int | None, expect_ids: list[str] | None) -> tuple[bool, list[str]]:
+def check(jobs: list[dict], stats: dict[str, int], expect_n: int | None, expect_ids: list[str] | None,
+          expect_scorings: int | None = None) -> tuple[bool, list[str]]:
     """Returns (ok, report lines)."""
     lines = []
     ok = True
@@ -164,6 +177,23 @@ def check(jobs: list[dict], stats: dict[str, int], expect_n: int | None, expect_
         if len(found) != expect_n:
             ok = False
             lines.append(f"REFUSED: {len(found)} inference jobs planned, {expect_n} expected")
+    sco = scoring_jobs(jobs)
+    per_run: dict[str, int] = {}
+    for j in sco:
+        w = j.get("wildcards", {})
+        run = w.get("run_id", w.get("baseline_id", "?"))
+        per_run[run] = per_run.get(run, 0) + 1
+    lines.append(f"scoring jobs planned: {len(sco)} {dict(sorted(per_run.items()))}")
+    if expect_scorings is not None:
+        lines.append(f"expected scoring jobs: {expect_scorings}")
+        if len(sco) != expect_scorings:
+            ok = False
+            lines.append(f"REFUSED: {len(sco)} scoring jobs planned, {expect_scorings} expected")
+    for what, group in (("inference", inf), ("scoring", sco)):
+        done = [f for j in group for f in existing_outputs(j)]
+        if done:
+            ok = False
+            lines.append(f"REFUSED: {len(done)} finished {what} result(s) would be redone, e.g. {sorted(done)[:3]}")
     lines.append("MATCH" if ok else "NOT SUBMITTED")
     return ok, lines
 
@@ -282,6 +312,7 @@ def main(argv: list[str] | None = None, run=subprocess.run, build=build_command,
     ap.add_argument("--frozen", type=Path, default=None, help="with --gate: record path (default eval/diag/gate_frozen.json)")
     ap.add_argument("--max-batch-jobs", type=int, default=1, metavar="N", help="with inference batching: most Slurm jobs at once")
     ap.add_argument("--expect-members", type=int, default=None, metavar="N", help="ensemble size every run must have")
+    ap.add_argument("--expect-scorings", type=int, default=None, metavar="N", help="number of scoring jobs that must be planned")
     ap.add_argument("--target", default="experiment_all")
     ap.add_argument("--cores", type=int, default=4)
     ap.add_argument("--check-dir", type=Path, default=None, help="where to write submit_check.txt (default: from the plan)")
@@ -349,7 +380,7 @@ def main(argv: list[str] | None = None, run=subprocess.run, build=build_command,
     except ValueError as e:
         print(f"REFUSED: {e}", file=sys.stderr)
         return EXIT_REFUSED
-    ok, lines = check(jobs, stats, a.expect_inference, expect_ids)
+    ok, lines = check(jobs, stats, a.expect_inference, expect_ids, a.expect_scorings)
     if ok:
         lines[-1] = "MATCH: plan only, NOT submitted (--plan-only)" if a.plan_only else "MATCH: submitting"
     head = [f"submit_guarded {datetime.now().isoformat(timespec='seconds')} user={os.environ.get('USER', '?')}",

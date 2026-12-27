@@ -313,3 +313,34 @@ def test_more_than_one_batch_job_needs_the_flag(tmp_path, capsys, monkeypatch):
     assert main(["--expect-inference", "1", cfg], run=run, build=_build) == EXIT_REFUSED and run.calls == []
     assert "allows 2 batch jobs at once" in capsys.readouterr().err
     assert main(["--expect-inference", "1", "--max-batch-jobs", "2", cfg], run=run, build=_build) == 0
+
+
+def _score(jobid, init, rule="verification_metrics", key="run_id", run=RUN):
+    return _block(rule, jobid, f"{key}={run}, init_time={init}", output=f"output/data/runs/{run}/{init}/verif_ab.nc")
+
+
+def test_scorings_are_counted_and_can_be_expected(capsys):
+    blocks = [_score(50, "202503031200"), _score(51, "202503041800"),
+              _score(52, "202503031200", "verification_metrics_baseline", "baseline_id", "ICON-CH2")]
+    plan = _plan([], blocks, {"verification_metrics": 2, "verification_metrics_baseline": 1})
+    for args, ok in (([], True), (["--expect-scorings", "3"], True), (["--expect-scorings", "2"], False)):
+        rc, fr = _main(["--expect-inference", "0", *args], plan)
+        assert (rc, len(fr.submitted)) == ((0, 1) if ok else (EXIT_REFUSED, 0))
+        assert "scoring jobs planned: 3 {'ICON-CH2': 1, 'forecaster-stormy-plateau-2a79/94dc': 2}" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("what", ["scoring", "inference"])
+def test_finished_result_is_never_redone(tmp_path, capsys, what):
+    """Refused although the counts are the expected ones."""
+    if what == "scoring":
+        plan = _plan([], [_score(50, "202503031200")], {"verification_metrics": 1})
+        args, done = ["--expect-inference", "0", "--expect-scorings", "1"], f"output/data/runs/{RUN}/202503031200/verif_ab.nc"
+    else:
+        plan = _plan(["202503031200"]).replace("output: x\n    jobid: 10", "output: output/logs/a.ok, output/logs/b\n    jobid: 10")
+        args, done = ["--expect-inference", "1"], "output/logs/a.ok"
+    assert _main(args, plan)[0] == 0
+    (tmp_path / done).parent.mkdir(parents=True, exist_ok=True)
+    (tmp_path / done).touch()
+    rc, fr = _main(args, plan)
+    assert rc == EXIT_REFUSED and not fr.submitted
+    assert f"REFUSED: 1 finished {what} result(s) would be redone" in capsys.readouterr().out
