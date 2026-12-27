@@ -25,6 +25,8 @@ not planned.
    `2025-03-03T12:00` is accepted), comma separated or one per line in @FILE (# comments allowed).
    Refuses as well, whatever is expected, if a planned forecast or scoring job (`verification_metrics`,
    `verification_metrics_baseline`) already has an output file: a finished result is never redone (board 2998).
+   To redo one on purpose (e.g. after a scoring fix), first move the old outputs to an `archived/` folder and
+   record why, with the sha, in RUNS.md; never delete them ad hoc.
    The scoring jobs are counted in the report; --expect-scorings N refuses unless exactly N are planned.
    --only-runs GLOB[,GLOB...] refuses if a planned forecast or scoring job is for a run (or baseline) id matching none.
 4. Writes the job list and the expectation to <results>/provenance/submit_check.txt (and a copy under
