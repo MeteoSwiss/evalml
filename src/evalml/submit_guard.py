@@ -26,6 +26,7 @@ not planned.
    Refuses as well, whatever is expected, if a planned forecast or scoring job (`verification_metrics`,
    `verification_metrics_baseline`) already has an output file: a finished result is never redone (board 2998).
    The scoring jobs are counted in the report; --expect-scorings N refuses unless exactly N are planned.
+   --only-runs GLOB[,GLOB...] refuses if a planned forecast or scoring job is for a run (or baseline) id matching none.
 4. Writes the job list and the expectation to <results>/provenance/submit_check.txt (and a copy under
    <output_root>/provenance/submit_checks/), then, only on a match, runs the real command with the same
    arguments; the workflow's onstart copies the check (EVALML_SUBMIT_CHECK) into its config snapshot.
@@ -34,6 +35,7 @@ not planned.
 from __future__ import annotations
 
 import argparse
+import fnmatch
 import json
 import os
 import re
@@ -114,6 +116,11 @@ def scoring_jobs(jobs: list[dict]) -> list[dict]:
     return [j for j in jobs if j["rule"] in SCORING]
 
 
+def run_of(job: dict) -> str:
+    w = job.get("wildcards", {})
+    return w.get("run_id") or w.get("env_id") or w.get("baseline_id") or "?"
+
+
 def existing_outputs(job: dict) -> list[str]:
     return [f for f in (x.strip() for x in job.get("output", "").split(", ")) if f and os.path.lexists(f)]
 
@@ -140,7 +147,7 @@ def read_expected_ids(arg: str) -> list[str]:
 
 
 def check(jobs: list[dict], stats: dict[str, int], expect_n: int | None, expect_ids: list[str] | None,
-          expect_scorings: int | None = None) -> tuple[bool, list[str]]:
+          expect_scorings: int | None = None, only_runs: list[str] | None = None) -> tuple[bool, list[str]]:
     """Returns (ok, report lines)."""
     lines = []
     ok = True
@@ -180,15 +187,19 @@ def check(jobs: list[dict], stats: dict[str, int], expect_n: int | None, expect_
     sco = scoring_jobs(jobs)
     per_run: dict[str, int] = {}
     for j in sco:
-        w = j.get("wildcards", {})
-        run = w.get("run_id", w.get("baseline_id", "?"))
-        per_run[run] = per_run.get(run, 0) + 1
+        per_run[run_of(j)] = per_run.get(run_of(j), 0) + 1
     lines.append(f"scoring jobs planned: {len(sco)} {dict(sorted(per_run.items()))}")
     if expect_scorings is not None:
         lines.append(f"expected scoring jobs: {expect_scorings}")
         if len(sco) != expect_scorings:
             ok = False
             lines.append(f"REFUSED: {len(sco)} scoring jobs planned, {expect_scorings} expected")
+    if only_runs is not None:
+        lines.append(f"allowed runs: {only_runs}")
+        other = sorted({run_of(j) for j in inf + sco if not any(fnmatch.fnmatchcase(run_of(j), g) for g in only_runs)})
+        if other:
+            ok = False
+            lines.append(f"REFUSED: forecast or scoring jobs for runs that are not allowed: {other}")
     for what, group in (("inference", inf), ("scoring", sco)):
         done = [f for j in group for f in existing_outputs(j)]
         if done:
@@ -313,6 +324,7 @@ def main(argv: list[str] | None = None, run=subprocess.run, build=build_command,
     ap.add_argument("--max-batch-jobs", type=int, default=1, metavar="N", help="with inference batching: most Slurm jobs at once")
     ap.add_argument("--expect-members", type=int, default=None, metavar="N", help="ensemble size every run must have")
     ap.add_argument("--expect-scorings", type=int, default=None, metavar="N", help="number of scoring jobs that must be planned")
+    ap.add_argument("--only-runs", default=None, metavar="GLOB[,GLOB...]", help="run ids that may have forecast or scoring jobs")
     ap.add_argument("--target", default="experiment_all")
     ap.add_argument("--cores", type=int, default=4)
     ap.add_argument("--check-dir", type=Path, default=None, help="where to write submit_check.txt (default: from the plan)")
@@ -380,7 +392,8 @@ def main(argv: list[str] | None = None, run=subprocess.run, build=build_command,
     except ValueError as e:
         print(f"REFUSED: {e}", file=sys.stderr)
         return EXIT_REFUSED
-    ok, lines = check(jobs, stats, a.expect_inference, expect_ids, a.expect_scorings)
+    only_runs = [x.strip() for x in a.only_runs.split(",") if x.strip()] if a.only_runs is not None else None
+    ok, lines = check(jobs, stats, a.expect_inference, expect_ids, a.expect_scorings, only_runs)
     if ok:
         lines[-1] = "MATCH: plan only, NOT submitted (--plan-only)" if a.plan_only else "MATCH: submitting"
     head = [f"submit_guarded {datetime.now().isoformat(timespec='seconds')} user={os.environ.get('USER', '?')}",

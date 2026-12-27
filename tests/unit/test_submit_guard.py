@@ -344,3 +344,11 @@ def test_finished_result_is_never_redone(tmp_path, capsys, what):
     rc, fr = _main(args, plan)
     assert rc == EXIT_REFUSED and not fr.submitted
     assert f"REFUSED: 1 finished {what} result(s) would be redone" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("globs, ok", [(f"{RUN},forecaster-p2-*", True), ("forecaster-stormy-plateau-*", True), ("forecaster-p2-*", False), ("", False)])
+def test_only_allowed_runs_may_have_jobs(capsys, globs, ok):
+    for plan, n in ((_plan(["202503031200"]), "1"), (_plan([], [_score(50, "202503031200")], {"verification_metrics": 1}), "0")):
+        rc, fr = _main(["--expect-inference", n, "--only-runs", globs], plan)
+        assert (rc, len(fr.submitted)) == ((0, 1) if ok else (EXIT_REFUSED, 0))
+        assert (f"not allowed: ['{RUN}']" in capsys.readouterr().out) is not ok
