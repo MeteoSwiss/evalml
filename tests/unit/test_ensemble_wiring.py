@@ -408,3 +408,92 @@ def test_verification_rules_pass_members_flag():
         assert "members_flag=members_flag" in body
         assert "--forecast {params.grib_out_dir}" in body
         assert "{params.members_flag}" in body
+
+
+# --- scoring in groups of lead times ----------------------------------------------
+
+
+def test_step_groups():
+    groups = verification_metrics.step_groups
+    assert groups([0, 6, 12], None) == [[0, 6, 12]]
+    assert groups([0, 6, 12, 18, 24], 2) == [[0, 6], [12, 18], [24]]
+    with pytest.raises(ValueError, match="at least 1"):
+        groups([0, 6], 0)
+
+
+@pytest.mark.parametrize("members", [None, 3])
+def test_steps_per_group_does_not_change_the_output(tmp_path, monkeypatch, members):
+    """main() writes the same file whether the lead times are scored at once or in groups."""
+    n, all_steps, reftime = 40, [0, 6, 12, 18, 24], np.datetime64("2024-06-15", "ns")
+    station = {
+        "longitude": ("values", np.linspace(5.0, 10.0, n)),
+        "latitude": ("values", np.linspace(46.0, 47.0, n)),
+    }
+    loaded, truth_loads = [], []
+
+    def field(seed, step):
+        return np.random.default_rng([seed, step]).normal(280.0, 5.0, n)
+
+    def fake_forecast(root, _reftime, steps, params, **kwargs):
+        loaded.append(list(steps))
+        m = int(Path(root).name) if members else 1
+        t = np.array([field(m, s) for s in steps])
+        tp = np.array([np.full(n, np.nan) if s == 0 else field(m, s) for s in steps])
+        t[np.array(steps) == 12, 3] = np.nan  # a gap at one lead time
+        dims = ("forecast_reference_time", "step", "values")
+        step = pd.to_timedelta(steps, unit="h")
+        return xr.Dataset(
+            {"T_2M": (dims, t[None]), "TOT_PREC6": (dims, tp[None])},
+            coords={
+                **station,
+                "forecast_reference_time": [reftime],
+                "step": step,
+                "valid_time": (dims[:2], (reftime + step.values)[None]),
+            },
+        )
+
+    def fake_truth(root, _reftime, steps, params):
+        truth_loads.append(list(steps))
+        data = np.array([field(99, s) for s in steps]).astype("float32")
+        return xr.Dataset(
+            {"T_2M": (("time", "values"), data), "TOT_PREC6": (("time", "values"), data)},
+            coords={**station, "time": reftime + pd.to_timedelta(steps, unit="h").values},
+        ).chunk({"time": 1})
+
+    monkeypatch.setattr(verification_metrics, "load_forecast_data", fake_forecast)
+    monkeypatch.setattr(verification_metrics, "load_truth_data", fake_truth)
+    for m in range(1, (members or 0) + 1):
+        (tmp_path / f"{m:03d}").mkdir()
+        (tmp_path / f"{m:03d}" / "20240615.grib").touch()
+    outputs = {}
+    for size in (None, 1, 2, 4):
+        loaded.clear(), truth_loads.clear()
+        output = tmp_path / f"verif_{size}.nc"
+        verification_metrics.main(
+            Namespace(
+                forecast=tmp_path,
+                truth=None,
+                reftime=None,
+                params=["T_2M", "TOT_PREC6"],
+                steps=all_steps,
+                steps_per_group=size,
+                source_id="run",
+                truth_source_id="truth",
+                regions=_REGION,
+                threshold_dict={"TOT_PREC6": {"gt": [275.0, 285.0]}},
+                holdout_stations_file=None,
+                member="000",
+                members=members,
+                valid_masks=[],
+                output=output,
+                lapse_rate_correction=False,
+            )
+        )
+        assert truth_loads == [all_steps]
+        assert max(map(len, loaded)) == (size or len(all_steps))
+        outputs[size] = xr.load_dataset(output)
+    for size in (1, 2, 4):
+        xr.testing.assert_identical(outputs[None], outputs[size])
+        assert [(k, v.dims, v.dtype) for k, v in outputs[None].variables.items()] == [
+            (k, v.dims, v.dtype) for k, v in outputs[size].variables.items()
+        ]

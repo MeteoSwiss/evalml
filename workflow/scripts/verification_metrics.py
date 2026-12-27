@@ -133,9 +133,24 @@ def load_ensemble_forecast(
     return fcst
 
 
-def load_aligned_data(args, params: list[str]) -> tuple[xr.Dataset, xr.Dataset]:
+def load_truth(args, params: list[str]) -> xr.Dataset:
+    """Load the truth for ``params`` at all ``args.steps``."""
+    now = datetime.now()
+    truth = load_truth_data(args.truth, args.reftime, args.steps, params)
+    LOG.info(
+        "Loaded truth data in %s seconds: \n%s",
+        (datetime.now() - now).total_seconds(),
+        truth,
+    )
+    return truth
+
+
+def load_aligned_data(
+    args, params: list[str], truth: xr.Dataset | None = None
+) -> tuple[xr.Dataset, xr.Dataset]:
     """Load forecast and truth for ``params``, with the forecast mapped to the truth
-    points and the truth selected at the forecast valid times.
+    points and the truth selected at the forecast valid times. Pass *truth* to use
+    truth data that is already loaded (it must cover ``args.steps``).
 
     With ``args.members`` set, ``args.forecast`` is the ``grib/`` directory of an
     ensemble run and the forecast has a ``member`` dimension (load_ensemble_forecast).
@@ -160,13 +175,8 @@ def load_aligned_data(args, params: list[str]) -> tuple[xr.Dataset, xr.Dataset]:
     )
 
     # get truth data
-    now = datetime.now()
-    truth = load_truth_data(args.truth, args.reftime, args.steps, params)
-    LOG.info(
-        "Loaded truth data in %s seconds: \n%s",
-        (datetime.now() - now).total_seconds(),
-        truth,
-    )
+    if truth is None:
+        truth = load_truth(args, params)
 
     # align forecast and truth data spatially and temporally
     now = datetime.now()
@@ -324,15 +334,22 @@ def verify_ensemble_run(
     return out
 
 
-def main(args: ScriptConfig):
-    """Main function to verify baseline forecast data."""
+def step_groups(steps: list[int], size: int | None) -> list[list[int]]:
+    """Split *steps* into consecutive groups of at most *size* (all in one if None)."""
+    if size is None:
+        return [list(steps)]
+    if size < 1:
+        raise ValueError(f"steps_per_group must be at least 1, got {size}")
+    return [list(steps[i : i + size]) for i in range(0, len(steps), size)]
 
-    fcst, truth = load_aligned_data(args, args.params)
 
-    if args.valid_masks:
-        common_mask = combine_valid_masks(
-            [xr.open_dataset(f) for f in args.valid_masks]
-        )
+def score_steps(
+    args, truth: xr.Dataset | None, common_mask: xr.Dataset | None
+) -> xr.Dataset:
+    """Load the forecast at ``args.steps`` and compute its metrics and statistics."""
+    fcst, truth = load_aligned_data(args, args.params, truth)
+
+    if common_mask is not None:
         fcst, truth = apply_valid_mask(fcst, truth, common_mask)
 
     if args.lapse_rate_correction:
@@ -365,6 +382,56 @@ def main(args: ScriptConfig):
         "Computed verification metrics in %s seconds",
         (datetime.now() - now).total_seconds(),
     )
+    return results
+
+
+def score_in_groups(
+    args, groups: list[list[int]], common_mask: xr.Dataset | None
+) -> xr.Dataset:
+    """Score the lead times group by group and join the results along ``step``.
+
+    Only one group's forecast is in memory at a time. Every metric is a spatial
+    reduction at one lead time, so the grouping does not change the results. The
+    truth is loaded once for all steps: its accumulations start at the reference
+    time, so loading it per group would sum the hours in another way.
+    """
+    truth = load_truth(args, args.params)
+    parts = []
+    for steps in groups:
+        LOG.info("Scoring lead times %s", steps)
+        group_args = Namespace(**{**vars(args), "steps": steps})
+        parts.append(score_steps(group_args, truth, common_mask))
+    variables = set(parts[0].data_vars)
+    for steps, part in zip(groups, parts):
+        if set(part.data_vars) != variables:
+            raise ValueError(
+                f"Lead times {steps} have other metrics than {groups[0]}: "
+                f"{sorted(variables ^ set(part.data_vars))}"
+            )
+    return xr.concat(
+        parts,
+        dim="step",
+        data_vars="minimal",
+        coords="minimal",
+        compat="equals",
+        join="exact",
+        combine_attrs="override",
+    )
+
+
+def main(args: ScriptConfig):
+    """Main function to verify baseline forecast data."""
+
+    common_mask = (
+        combine_valid_masks([xr.open_dataset(f) for f in args.valid_masks])
+        if args.valid_masks
+        else None
+    )
+    groups = step_groups(args.steps, args.steps_per_group)
+    if len(groups) == 1:
+        results = score_steps(args, None, common_mask)
+    else:
+        results = score_in_groups(args, groups, common_mask)
 
     # save results to NetCDF
     now = datetime.now()
@@ -421,6 +488,15 @@ if __name__ == "__main__":
         type=parse_steps,
         default="0/120/6",
         help="Forecast steps in the format 'start/stop/step' (default: 0/120/6).",
+    )
+    parser.add_argument(
+        "--steps_per_group",
+        type=int,
+        default=None,
+        help=(
+            "Load and score at most this many lead times at once, to limit the memory "
+            "(default: all at once). The results do not depend on it."
+        ),
     )
     parser.add_argument(
         "--source_id",
