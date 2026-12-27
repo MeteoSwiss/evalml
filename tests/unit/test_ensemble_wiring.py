@@ -26,6 +26,10 @@ FUNCTIONS = {
     "ensemble_members",
     "members_flag",
     "ensemble_scaled",
+    "balfrin_cpus",
+    "scoring_cpus",
+    "scoring_mem_mb",
+    "steps_per_group_flag",
 }
 
 
@@ -82,6 +86,21 @@ def test_ensemble_scaled_resources(tmp_path):
     assert runtime(Namespace(run_id=DET)) == "60m"
     assert mem(Namespace(run_id=ENS)) == 88_000
     assert runtime(Namespace(run_id=ENS)) == "84m"
+
+
+def test_scoring_resources(tmp_path):
+    configs = RUN_CONFIGS | {"n20": {"steps": "0/72/6", "ensemble": {"members": 20}}}
+    ns = _common_namespace(configs, tmp_path)
+    cpus, mem = ns["scoring_cpus"], ns["scoring_mem_mb"]
+    n20 = Namespace(run_id="n20")
+    assert [(cpus(n20, a), mem(n20, a)) for a in (1, 2)] == [(6, 10_704), (8, 14_272)]
+    assert (cpus(Namespace(run_id=ENS), 1), mem(Namespace(run_id=ENS), 1)) == (4, 7_136)
+    # deterministic runs as before, also on a retry
+    for attempt in (1, 2):
+        assert cpus(Namespace(run_id=DET), attempt) == 8
+        assert mem(Namespace(run_id=DET), attempt) == 10_000
+    assert ns["steps_per_group_flag"](n20) == "--steps_per_group 2"
+    assert ns["steps_per_group_flag"](Namespace(run_id=DET)) == ""
 
 
 # --- member loading -----------------------------------------------------------

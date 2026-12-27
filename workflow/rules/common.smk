@@ -862,6 +862,33 @@ def ensemble_scaled(base, per_member, unit=None):
     return resource
 
 
+def scoring_cpus(wc, attempt=1):
+    """CPUs of verification_metrics; for an ensemble 1784 MB each (the memory per CPU
+    of a Balfrin postproc node), an even number, and 2 more on a retry.
+
+    Lead times are scored in groups of 2, so the memory grows with the members but not
+    with the lead times: 20 members on the ICON-CH1 1 km grid peak at 9.0 GiB (GNU time,
+    6 CPUs; sacct MaxRSS is far too low). Fewer members get at least 4 CPUs.
+    """
+    members = ensemble_members(wc.run_id)
+    if members is None:
+        return balfrin_cpus(10_000, actual_cpus=8)
+    mem_mb = 5_200 + 275 * members  # 20 members: 10_700, 19 % above the peak
+    return max(4, 2 * -(-mem_mb // (2 * 1_784))) + 2 * (attempt - 1)
+
+
+def scoring_mem_mb(wc, attempt=1):
+    """Memory of verification_metrics (see scoring_cpus)."""
+    if ensemble_members(wc.run_id) is None:
+        return 10_000
+    return 1_784 * scoring_cpus(wc, attempt)
+
+
+def steps_per_group_flag(wildcards):
+    """Ensembles are scored 2 lead times at a time, to limit the memory."""
+    return "" if ensemble_members(wildcards.run_id) is None else "--steps_per_group 2"
+
+
 for _run_id, _rc in RUN_CONFIGS.items():
     if _rc.get("ensemble") is not None:
         logging.getLogger("snakemake").warning(
