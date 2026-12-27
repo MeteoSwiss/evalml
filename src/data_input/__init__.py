@@ -1544,7 +1544,12 @@ def _disaggregated_and_derived_params(
 
 
 def load_forecast_data(
-    root, reftime: datetime, steps: list[int], params: list[str], member: str = "000"
+    root,
+    reftime: datetime,
+    steps: list[int],
+    params: list[str],
+    member: str = "000",
+    with_elevation: bool = True,
 ) -> xr.Dataset:
     """Load forecast data from GRIB files or an ICON archive.
 
@@ -1560,6 +1565,9 @@ def load_forecast_data(
        (ML inference output)
     2. ``INCA`` in path parts → :func:`_load_INCA_baseline_from_netcdf`
     3. Otherwise → ICON operational archive (via :func:`_load_icon_baseline_from_grib`)
+
+    ``with_elevation=False`` skips the ``elevation`` coordinate of ML inference output,
+    which needs the GRIB files to be opened a second time.
     """
     root = Path(root)
     load_params = get_grib_load_params(params)
@@ -1572,7 +1580,7 @@ def load_forecast_data(
         )
         # Try to derive elevation from surface geopotential (FIS/z at step 0)
         # before falling back to ICON grid constants lookup.
-        fis_files = _collect_ml_grib_files(root, [0])
+        fis_files = _collect_ml_grib_files(root, [0]) if with_elevation else []
         if fis_files:
             fis_ds = _load_forecast_data_from_grib(fis_files, ["FIS"])
             if "FIS" in fis_ds:
@@ -1580,7 +1588,7 @@ def load_forecast_data(
                     fis_ds["FIS"].isel(step=0, drop=True).squeeze(drop=True)
                 )
                 ds = ds.assign_coords(elevation=elevation)
-        if "elevation" not in ds.coords:
+        if with_elevation and "elevation" not in ds.coords:
             ds = _try_assign_elevation(ds)
     elif is_inca_archive(root):
         LOG.info("Loading INCA baseline from NetCDF files...")

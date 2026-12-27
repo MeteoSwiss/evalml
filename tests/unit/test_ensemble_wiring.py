@@ -116,9 +116,10 @@ def member_dirs(tmp_path, monkeypatch):
         (grib / f"{m:03d}" / "x_0.grib").touch()
     calls = []
 
-    def fake_load(root, reftime, steps, params, member="000"):
-        calls.append((Path(root).name, params))
-        return _member_dataset(int(Path(root).name))
+    def fake_load(root, reftime, steps, params, member="000", with_elevation=True):
+        calls.append((Path(root).name, params, with_elevation))
+        ds = _member_dataset(int(Path(root).name))
+        return ds if with_elevation else ds.drop_vars("elevation")
 
     monkeypatch.setattr(verification_metrics, "load_forecast_data", fake_load)
     return grib, calls
@@ -130,6 +131,7 @@ def test_load_ensemble_forecast_concats_members(member_dirs):
         grib, None, [0, 6], ["T_2M"], members=3
     )
     assert [c[0] for c in calls] == ["001", "002", "003"]
+    assert [c[2] for c in calls] == [True, False, False]  # elevation: member 001 only
     assert fcst["member"].values.tolist() == [1, 2, 3]
     assert fcst["T_2M"].sel(member=2).values.tolist() == [[[2.0] * 3] * 2]
     assert "member" not in fcst["elevation"].dims

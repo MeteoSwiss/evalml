@@ -118,7 +118,12 @@ def load_ensemble_forecast(
             raise FileNotFoundError(
                 f"Ensemble member {m:03d} of {members}: no GRIB files in {member_dir}"
             )
-        datasets.append(load_forecast_data(member_dir, reftime, steps, params))
+        # only member 001's elevation is used
+        datasets.append(
+            load_forecast_data(
+                member_dir, reftime, steps, params, with_elevation=m == 1
+            )
+        )
     elevation = datasets[0].coords.get("elevation")
     datasets = [ds.drop_vars("elevation", errors="ignore") for ds in datasets]
     fcst = xr.concat(
